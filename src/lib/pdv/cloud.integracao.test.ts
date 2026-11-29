@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from '../db';
-import { confirmarEventos, contatoDaLoja, estadoDaSincronizacao, cloudPdv, listarEventos, manutencao, receberEstoque } from './cloud';
+import { confirmarEventos, contatoDaLoja, enfileirarPedido, estadoDaSincronizacao, cloudPdv, listarEventos, manutencao, receberEstoque as receber } from './cloud';
 import { dentroDoLimite, LIMITE_PEDIDOS } from './limite';
 import type { EnvioEstoque, ItemFoto } from './sync';
 import { PdvError } from './types';
@@ -19,6 +19,9 @@ const item = (id: string, disponivel: number, extra: Partial<ItemFoto> = {}): It
 	...extra,
 });
 
+// the store PC in contract 3 (checkout needs it)
+const receberEstoque = (e: EnvioEstoque, versao = 3) => receber(e, versao);
+
 let seq = 0;
 const envio = (itens: ItemFoto[], extra: Partial<EnvioEstoque> = {}): EnvioEstoque => ({
 	pdvSeq: ++seq,
@@ -32,7 +35,7 @@ const envio = (itens: ItemFoto[], extra: Partial<EnvioEstoque> = {}): EnvioEstoq
 });
 
 const pedir = (itens: { produtoId: string; quantidade: number }[], telefone = `8499${Math.floor(1_000_000 + Math.random() * 8_999_999)}`) =>
-	cloudPdv.criarPedido({ itens, nomeContato: 'Ana Souza', telefoneContato: telefone });
+	cloudPdv.criarPedido({ itens, nomeContato: 'Ana Souza', telefoneContato: telefone, emailContato: 'ana@exemplo.com' });
 
 const erroDe = async (p: Promise<unknown>) => {
 	try {
@@ -80,14 +83,20 @@ describe('envio de estoque', () => {
 });
 
 describe('pedido no site', () => {
-	it('desconta da vitrine, guarda o desconto do momento e vai para o PDV no evento', async () => {
+	it('desconta da vitrine e guarda o desconto do momento; o evento só sai com o pagamento', async () => {
 		await receberEstoque(envio([item('p1', 3)]));
 		const pedido = await pedir([{ produtoId: 'p1', quantidade: 2 }]);
-		expect(pedido.status).toBe('AGUARDANDO_CONFIRMACAO');
-		expect(pedido.descontoPixBp).toBe(500);
+		expect(pedido).toMatchObject({ status: 'AGUARDANDO_PAGAMENTO', descontoPixBp: 500, totalPixCentavos: 1900 });
 		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(1);
+		expect(await listarEventos(0, 10)).toEqual([]);
 
-		const [evento] = await listarEventos(0, 10);
+		// what the payment approval does (once only)
+		await sql()`UPDATE pdv_pedido SET status = 'PAGO' WHERE id = ${pedido.id}`;
+		await enfileirarPedido(sql(), pedido.id);
+		await enfileirarPedido(sql(), pedido.id);
+		const eventos = await listarEventos(0, 10);
+		expect(eventos).toHaveLength(1);
+		const [evento] = eventos;
 		expect(evento.payload).toMatchObject({ descontoPixBp: 500, itens: [{ produtoId: 'p1', quantidade: 2, precoUnitarioCentavos: 1000 }] });
 
 		// A foto que já inclui a reserva não desconta duas vezes
@@ -124,6 +133,7 @@ describe('status vindo do PDV', () => {
 	it('só anda para frente', async () => {
 		await receberEstoque(envio([item('p1', 3)]));
 		const pedido = await pedir([{ produtoId: 'p1', quantidade: 1 }]);
+		await enfileirarPedido(sql(), pedido.id);
 		const [evento] = await listarEventos(0, 10);
 		const status = (s: 'PAGAMENTO_PENDENTE' | 'PAGO') => ({ pedidoId: pedido.id, numeroPdv: 7, status: s, validoAte: null, motivo: null });
 
@@ -141,12 +151,13 @@ describe('faxina diária', () => {
 	it('expira pedido vencido (a leitura já mostra expirado antes) e mascara o contato depois', async () => {
 		await receberEstoque(envio([item('p1', 3)]));
 		const pedido = await pedir([{ produtoId: 'p1', quantidade: 1 }], '84999990000');
-		await sql()`UPDATE pdv_pedido SET criado_em = now() - interval '73 hours' WHERE id = ${pedido.id}`;
+		await enfileirarPedido(sql(), pedido.id);
+		await sql()`UPDATE pdv_pedido SET criado_em = now() - interval '40 minutes' WHERE id = ${pedido.id}`;
 
 		// Leitura pública não grava, mas já mostra expirado e devolve a unidade
 		expect((await cloudPdv.buscarPedido(pedido.id)).status).toBe('EXPIRADO');
 		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(3);
-		expect((await sql()`SELECT status FROM pdv_pedido WHERE id = ${pedido.id}`)[0].status).toBe('AGUARDANDO_CONFIRMACAO');
+		expect((await sql()`SELECT status FROM pdv_pedido WHERE id = ${pedido.id}`)[0].status).toBe('AGUARDANDO_PAGAMENTO');
 
 		await manutencao();
 		expect((await sql()`SELECT status FROM pdv_pedido WHERE id = ${pedido.id}`)[0].status).toBe('EXPIRADO');
@@ -154,8 +165,8 @@ describe('faxina diária', () => {
 		await sql()`UPDATE pdv_pedido SET atualizado_em = now() - interval '2 days' WHERE id = ${pedido.id}`;
 		const r = await manutencao();
 		expect(r.contatosMascarados).toBe(1);
-		const [linha] = await sql()`SELECT nome_contato, telefone_contato FROM pdv_pedido WHERE id = ${pedido.id}`;
-		expect(linha).toEqual({ nome_contato: 'Ana', telefone_contato: '0000' });
+		const [linha] = await sql()`SELECT nome_contato, telefone_contato, email_contato FROM pdv_pedido WHERE id = ${pedido.id}`;
+		expect(linha).toEqual({ nome_contato: 'Ana', telefone_contato: '0000', email_contato: null });
 		const [ev] = await sql()`SELECT payload FROM pdv_evento WHERE pedido_id = ${pedido.id}`;
 		expect(ev.payload).not.toHaveProperty('telefoneContato');
 	});

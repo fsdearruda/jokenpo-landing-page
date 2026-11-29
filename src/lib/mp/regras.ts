@@ -150,13 +150,47 @@ export function lerCobranca(json: unknown): CobrancaMp | null {
 	};
 }
 
-/** Pagamento (GET /v1/payments/:id): o que confirma que o dinheiro entrou. */
-export type PagamentoMp = { id: string; status: string; valorCentavos: number | null; aprovadoEm: string | null };
+/**
+ * Pagamento (GET /v1/payments/:id): o que confirma que o dinheiro entrou. `tipo` is `payment_type_id`
+ * (credit_card, debit_card, account_money, bank_transfer...); `canal` is the `metadata.canal` the site sets on
+ * Checkout Pro preferences (Mercado Pago balance in the checkout), so only those payments are taken as orders.
+ */
+export type PagamentoMp = {
+	id: string;
+	status: string;
+	valorCentavos: number | null;
+	aprovadoEm: string | null;
+	referencia: Referencia | null;
+	tipo: string | null;
+	canal: string | null;
+};
 
 export function lerPagamento(json: unknown): PagamentoMp | null {
 	if (!objeto(json)) return null;
 	const id = json.id === undefined || json.id === null ? null : String(json.id);
 	const status = texto(json.status);
 	if (!id || !status) return null;
-	return { id, status, valorCentavos: valorParaCentavos(json.transaction_amount), aprovadoEm: texto(json.date_approved) };
+	const metadata = objeto(json.metadata) ? json.metadata : {};
+	return {
+		id,
+		status,
+		valorCentavos: valorParaCentavos(json.transaction_amount),
+		aprovadoEm: texto(json.date_approved),
+		referencia: lerReferencia(json.external_reference),
+		tipo: texto(json.payment_type_id),
+		canal: texto(metadata.canal),
+	};
+}
+
+/** Online payment method recorded for the store: Pix, credit, or debit (Mercado Pago balance counts as debit). */
+export const metodoDoTipo = (tipo: string | null): 'PIX' | 'CREDITO' | 'DEBITO' =>
+	tipo === 'credit_card' ? 'CREDITO' : tipo === 'bank_transfer' ? 'PIX' : 'DEBITO';
+
+/** Customer-facing reason for a refused card (status_detail of the order or payment). */
+export function motivoRecusa(detalhe: string): string {
+	if (/insufficient|amount/.test(detalhe)) return 'Saldo ou limite insuficiente. Tente outro cartão ou escolha o Pix.';
+	if (/bad_filled|invalid|card_number|security_code|expiration/.test(detalhe)) return 'Dados do cartão inválidos. Confira as informações e tente novamente.';
+	if (/call_for_authorize/.test(detalhe)) return 'Seu banco pediu autorização. Confirme no aplicativo do banco ou tente outro cartão.';
+	if (/duplicated/.test(detalhe)) return 'Pagamento já enviado recentemente. Aguarde alguns instantes.';
+	return 'Pagamento recusado. Tente outro cartão ou escolha o Pix.';
 }

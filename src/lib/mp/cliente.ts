@@ -98,6 +98,64 @@ export async function criarPix(a: { ref: Referencia; valorCentavos: number; emai
 	return exigir(lerOrder(json), 'criar Pix');
 }
 
+/**
+ * Card payment (credit or debit) with the token from Mercado Pago's Payment Brick (Orders API, `type: online`).
+ * Approved, refused or in review comes back in the order status; a 4xx means the card was not charged.
+ */
+export async function criarCartao(a: {
+	ref: Referencia;
+	valorCentavos: number;
+	email: string;
+	descricao: string;
+	cartao: { metodoId: string; tipo: 'credit_card' | 'debit_card'; token: string; parcelas: number };
+	identificacao?: { type: string; number: string };
+}): Promise<OrderMp> {
+	const valor = centavosParaValor(a.valorCentavos);
+	const json = await chamar(
+		'POST',
+		'/v1/orders',
+		{
+			type: 'online',
+			processing_mode: 'automatic',
+			external_reference: referencia(a.ref),
+			total_amount: valor,
+			description: a.descricao.slice(0, 150),
+			payer: { email: a.email, ...(a.identificacao ? { identification: a.identificacao } : {}) },
+			transactions: {
+				payments: [{ amount: valor, payment_method: { id: a.cartao.metodoId, type: a.cartao.tipo, token: a.cartao.token, installments: a.cartao.parcelas } }],
+			},
+		},
+		randomUUID(),
+	);
+	return exigir(lerOrder(json), 'pagar com cartão');
+}
+
+/**
+ * Checkout Pro preference for the "Mercado Pago" option of the Payment Brick (balance or cards saved in the
+ * customer's Mercado Pago account). The customer pays on Mercado Pago and comes back to the order page; the
+ * payment arrives as a `payment` notification with `metadata.canal = 'carteira'`. No boleto.
+ */
+export async function criarPreferencia(a: { ref: Referencia; valorCentavos: number; email: string; titulo: string; voltarPara: string; expiraEm: Date }): Promise<string> {
+	const json = (await chamar('POST', '/checkout/preferences', {
+		items: [{ id: referencia(a.ref), title: a.titulo.slice(0, 120), quantity: 1, unit_price: a.valorCentavos / 100, currency_id: 'BRL' }],
+		external_reference: referencia(a.ref),
+		payer: { email: a.email },
+		back_urls: { success: a.voltarPara, failure: a.voltarPara, pending: a.voltarPara },
+		auto_return: 'approved',
+		metadata: { canal: 'carteira' },
+		payment_methods: { excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }] },
+		expires: true,
+		expiration_date_to: a.expiraEm.toISOString(),
+	})) as { id?: unknown } | null;
+	if (!json || typeof json.id !== 'string') throw new ErroMercadoPago('criar preferência: resposta em formato inesperado', 502);
+	return json.id;
+}
+
+/** Full refund of a /v1/payments payment (Checkout Pro / Mercado Pago balance). */
+export async function estornarPagamento(id: string, idempotencia: string) {
+	await chamar('POST', `/v1/payments/${encodeURIComponent(id)}/refunds`, {}, idempotencia);
+}
+
 export async function buscarOrder(id: string): Promise<OrderMp> {
 	return exigir(lerOrder(await chamar('GET', `/v1/orders/${encodeURIComponent(id)}`)), 'buscar order');
 }

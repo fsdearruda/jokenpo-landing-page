@@ -38,6 +38,7 @@ const env = {
 	PDV_SYNC_TOKEN: token,
 	IP_HASH_SECRET: 'sandbox',
 	MP_ACCESS_TOKEN: 'APP_USR-sandbox-0000000000000000',
+	MP_PUBLIC_KEY: 'SANDBOX-public-key', // the checkout shows a stand-in payment form (dev only)
 	MP_WEBHOOK_SECRET: '',
 	MP_API_URL: `http://127.0.0.1:${mpPort}`,
 	RESEND_API_KEY: '',
@@ -93,7 +94,8 @@ console.log(`
 \x1b[1mSandbox ready\x1b[0m
   Shop:            ${siteUrl}/loja
   Membership:      ${siteUrl}/membros
-  Pay a Pix/card:  http://127.0.0.1:${mpPort}/_pay   (the fake Mercado Pago)
+  Checkout:        add items, open the bag, Finalizar compra; the payment form has test cards, Pix and balance
+  Pay a Pix:       http://127.0.0.1:${mpPort}/_pay   (the fake Mercado Pago)
   Emails are not sent (no Resend key): after signing up you land on the member page directly, so keep that tab.
   Ctrl+C stops everything.
 `);

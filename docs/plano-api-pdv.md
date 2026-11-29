@@ -130,20 +130,27 @@ como evento. Protocolo e regras do lado do PDV: `docs/API-SITE.md` ("Pagamento n
 | Arquivo | Papel |
 |---|---|
 | `db/migrations/010_pagamento_online.sql` | `mp_pagamento` (cada cobrança), `membro` (assinaturas feitas no site), `pdv_pedido.total_pix_centavos`, `pdv_sync.planos` |
+| `db/migrations/011_checkout.sql` | Checkout: `pdv_pedido.email_contato`, cartão e débito em `mp_pagamento` (`metodo`, `parcelas`) |
 | `src/lib/mp/regras.ts`, `src/lib/mp/cliente.ts` | Regras puras (order, assinatura do aviso, referência externa) e chamadas ao Mercado Pago |
-| `src/lib/pagamentos.ts` | Pix do pedido, aprovação (aviso ou consulta), assinatura no cartão, cancelamento, devoluções |
+| `src/lib/pagamentos.ts` | Checkout (Pix, cartão, saldo do Mercado Pago), aprovação (aviso ou consulta), assinatura no cartão, cancelamento, devoluções |
 | `src/lib/assinaturas.ts`, `src/lib/membros.ts` | Cadastro, link "minha assinatura", Pix mensal, lembretes; regras puras (CPF, mensalidade) |
-| `src/pages/api/pdv/pedidos/[id]/pix.ts` | Gerar e acompanhar o Pix do pedido (sacola) |
+| `src/pages/loja/finalizar.astro`, `src/scripts/checkout.ts` | Checkout: dados do cliente e o Payment Brick do Mercado Pago |
+| `src/pages/loja/pedido.astro`, `src/scripts/pedido.ts` | Página do pedido (`?id=`): situação, Pix aberto, retirada |
+| `src/pages/api/pdv/pedidos/[id]/pagamento.ts`, `carteira.ts` | Pagar o pedido (dados do Brick) e a preferência do saldo do Mercado Pago |
 | `src/pages/api/mercadopago/webhook.ts` | Avisos do Mercado Pago |
 | `src/pages/api/membros/*`, `src/pages/membros/*` | Assinatura: cadastro, Pix da mensalidade, cancelamento e as páginas |
 
-**Pedido.** Depois que a loja separa (pedido com `total_pix_centavos`), a sacola oferece o Pix enquanto faltar mais de
-35 min para o prazo de 48 h. O e-mail é pedido porque o Mercado Pago exige (o comprovante vai para ele). O Pix vale
-30 min; a sacola consulta a cada 5 s e a rota consulta o Mercado Pago se ninguém consultou há 20 s, então um aviso
-perdido não trava o cliente. Se o cliente fechou a página, a checagem de saúde (de hora em hora) e a faxina conferem no
-Mercado Pago todo Pix pendente vencido antes de dar por perdido (`conciliarPixVencidos`). Gerar um Pix novo cancela o
-anterior no Mercado Pago, e o pedido que a loja cancelou não devolve mais o Pix aberto. Aprovado: evento `PAGAMENTO_APROVADO` e o pedido já aparece pago. Se a loja recusar (já
-pago, cancelado, valor errado), o ack marca `ESTORNAR` e o site devolve o Pix na hora (ou na faxina diária).
+**Checkout (paga antes, como qualquer loja on-line).** Sacola (gaveta em qualquer tela) → `/loja/finalizar`: nome,
+e-mail (o Mercado Pago exige) e celular criam o pedido `AGUARDANDO_PAGAMENTO`, que segura as unidades na vitrine por 35
+min (`MINUTOS_PARA_PAGAR`) sem mandar nada ao PC da loja. Depois, o Payment Brick do Mercado Pago (chave pública
+`MP_PUBLIC_KEY`): cartão de crédito com parcelas e débito (Orders API, preço cheio, resposta na hora), Pix (Orders API,
+preço do Pix, QR na própria página) e saldo do Mercado Pago (Checkout Pro: preferência com `metadata.canal = carteira`,
+o cliente paga lá e volta para `/loja/pedido`; o pagamento chega como aviso `payment`). Sem boleto. Aprovado: o site
+enfileira `PEDIDO_CRIADO` e `PAGAMENTO_APROVADO` juntos e o pedido aparece pago. Se o item acabou no balcão, o PDV recusa
+o pedido e o pagamento: o ack marca `ESTORNAR` e o site devolve na hora (ou na faxina diária). Pix pago em cima da
+hora (pedido já vencido por falta de pagamento) ainda vai para a loja. A página do pedido consulta a cada 4 s e a rota
+consulta o Mercado Pago se ninguém consultou há 20 s; a checagem de saúde e a faxina conciliam Pix vencidos
+(`conciliarPixVencidos`). Gerar um Pix novo, ou trocar para o cartão, cancela o Pix aberto no Mercado Pago.
 
 **Assinatura.** `/membros` mostra os planos que o PDV manda (`pdv_sync.planos`) e só aceita cadastro com o PC no
 contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
@@ -160,12 +167,13 @@ contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
 
 **Configurar (uma vez, conta do CNPJ):**
 1. mercadopago.com.br/developers → Suas integrações → a aplicação da loja (a mesma da maquininha) → Credenciais de
-   produção → Access Token em `MP_ACCESS_TOKEN` na Vercel (Production; Preview só com credencial de teste).
+   produção → Access Token em `MP_ACCESS_TOKEN` e Public Key em `MP_PUBLIC_KEY` na Vercel (Production; Preview só
+   com credenciais de teste).
 2. Webhooks → Configurar notificações → modo produção: URL `https://jokenpo.cards/api/mercadopago/webhook`, eventos
-   **Order (Mercado Pago)** e **Planos e assinaturas**. Copie a assinatura secreta para `MP_WEBHOOK_SECRET`.
+   **Order (Mercado Pago)**, **Pagamentos** e **Planos e assinaturas**. Copie a assinatura secreta para `MP_WEBHOOK_SECRET`.
 3. Pix: a conta precisa de chave Pix cadastrada no Mercado Pago.
-4. Teste real de R$ 1 antes de divulgar: um pedido pago no Pix (confira a comanda fechada sozinha no PDV) e uma
-   assinatura no cartão (cancele e estorne pelo app depois).
+4. Teste real de R$ 1 antes de divulgar: um pedido no Pix, um no cartão e um com saldo do Mercado Pago (confira as
+   comandas fechadas sozinhas no PDV) e uma assinatura no cartão (cancele e estorne pelo app depois).
 
 **Alertas.** O e-mail de saúde inclui pagamento para resolver: Pix que a loja recusou e o site não conseguiu devolver
 em 30 min, ou mensalidade que o PDV recusou.

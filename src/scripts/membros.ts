@@ -16,7 +16,7 @@ if (root && form) {
 	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 	errorBox.tabIndex = -1;
 
-	// "Escolher este plano" selects that plan in the form and moves there
+	// "Escolher plano" selects that plan in the form and moves there
 	root.querySelectorAll<HTMLAnchorElement>('[data-plano]').forEach((link) =>
 		link.addEventListener('click', (event) => {
 			event.preventDefault();
@@ -50,9 +50,10 @@ if (root && form) {
 		if (d.length > 11 && d.startsWith('55')) d = d.slice(2);
 		d = d.slice(0, 11);
 		if (d.length <= 2) return d ? `(${d}` : '';
+		// (84) 90000-0000 for mobiles, (84) 3333-4444 for landlines
 		const rest = d.slice(2);
-		if (rest[0] === '9') return `(${d.slice(0, 2)}) 9${rest.length > 1 ? ` ${rest.slice(1, 5)}` : ''}${rest.length > 5 ? `-${rest.slice(5)}` : ''}`;
-		return `(${d.slice(0, 2)}) ${rest.slice(0, 4)}${rest.length > 4 ? `-${rest.slice(4)}` : ''}`;
+		const split = d.length > 10 ? 5 : 4;
+		return `(${d.slice(0, 2)}) ${rest.slice(0, split)}${rest.length > split ? `-${rest.slice(split)}` : ''}`;
 	});
 	// room for a pasted "+55 (84) 9 0000-0000" before the mask trims it
 	field('telefone').maxLength = 20;
@@ -86,14 +87,14 @@ if (root && form) {
 			telefone: field('telefone').value,
 			aceite: field('aceite').checked,
 		};
-		if (data.nome.length < 2) return showError('Coloca seu nome completo.', 'nome');
-		if (data.cpf.replace(/\D/g, '').length !== 11) return showError('O CPF tem 11 números.', 'cpf');
-		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showError('Coloca um e-mail válido: o link da assinatura chega nele.', 'email');
-		if (data.telefone.replace(/\D/g, '').length < 10) return showError('Coloca o telefone com DDD, tipo (84) 9 0000-0000 ou (84) 3333-4444.', 'telefone');
-		if (!data.aceite) return showError('Marca que leu como funciona a assinatura.', 'aceite');
+		if (data.nome.length < 2) return showError('Informe seu nome completo.', 'nome');
+		if (data.cpf.replace(/\D/g, '').length !== 11) return showError('Informe um CPF válido com 11 dígitos.', 'cpf');
+		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showError('Informe um e-mail válido.', 'email');
+		if (data.telefone.replace(/\D/g, '').length < 10) return showError('Informe um celular válido com DDD.', 'telefone');
+		if (!data.aceite) return showError('Confirme os termos da assinatura para continuar.', 'aceite');
 
 		submit.disabled = true;
-		submit.textContent = 'Abrindo o pagamento…';
+		submit.textContent = 'Enviando...';
 		let leaving = false;
 		try {
 			const response = await fetch('/api/membros', {
@@ -108,10 +109,10 @@ if (root && form) {
 			} | null;
 			if (!response.ok || !result) {
 				registrar('assinatura-erro', { status: response.status });
-				return showError(result?.erro?.mensagem ?? 'Não deu pra assinar agora. Tenta de novo em instantes ou assina no balcão.', result?.erro?.detalhes?.campo);
+				return showError(result?.erro?.mensagem ?? 'Não foi possível concluir a assinatura. Tente novamente.', result?.erro?.detalhes?.campo);
 			}
 			if (result.jaMembro) {
-				successBox.textContent = 'Esse CPF já tem assinatura. O link dela está no e-mail cadastrado (se você usou o mesmo e-mail, acabamos de mandar de novo).';
+				successBox.textContent = 'Este CPF já tem assinatura. O link foi enviado para o e-mail cadastrado; se usar o mesmo e-mail, reenviamos agora.';
 				successBox.hidden = false;
 				return;
 			}
@@ -121,13 +122,13 @@ if (root && form) {
 				location.assign(result.redirecionar);
 				return;
 			}
-			showError('Resposta inesperada. Tenta de novo em instantes.');
+			showError('Ocorreu um erro inesperado. Tente novamente.');
 		} catch {
-			showError('Sem conexão. Confere sua internet e tenta de novo.');
+			showError('Sem conexão com a internet. Verifique sua rede e tente novamente.');
 		} finally {
 			if (!leaving) {
 				submit.disabled = false;
-				submit.textContent = 'Continuar para o pagamento';
+				submit.textContent = 'Assinar agora';
 			}
 		}
 	});

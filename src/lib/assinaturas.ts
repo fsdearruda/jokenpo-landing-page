@@ -54,7 +54,7 @@ const primeiroNome = (nome: string) => nome.split(' ')[0];
 export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: string } | { jaMembro: true }> {
 	const { planos, assinaturaOnline } = await planosDoSite();
 	const plano = planos.find((p) => p.nivel === d.nivel);
-	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'A assinatura pelo site está pausada agora. Assina no balcão da loja.', 503);
+	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'A assinatura pelo site está pausada. Assine no balcão da loja.', 503);
 	const db = sql();
 	const [ativa] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE cpf = ${d.cpf} AND status = 'ATIVA' LIMIT 1`;
 	if (ativa) {
@@ -62,9 +62,9 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 		// novo segredo, só para o e-mail cadastrado; o link antigo só é trocado depois que o e-mail saiu
 		// (e-mail fora do ar não deixa o membro sem nenhum link que funcione)
 		const { segredo, hash } = novoSegredo();
-		await avisar(ativa.email, 'Sua assinatura Jokenpo', [
-			`Oi, ${primeiroNome(ativa.nome)}! Alguém (provavelmente você) tentou assinar de novo com o seu CPF.`,
-			'Você já é membro. Para ver, pagar ou cancelar a sua assinatura, use este link (ele substitui os anteriores):',
+		await avisar(ativa.email, 'Seu link de assinatura da Jokenpo', [
+			`Olá, ${primeiroNome(ativa.nome)}! Alguém (provavelmente você) tentou assinar novamente usando seu CPF.`,
+			'Você já tem uma assinatura ativa ou pendente. Use o link abaixo, que substitui os anteriores:',
 			linkDaConta(ativa.id, segredo),
 		]);
 		await db`UPDATE membro SET token_hash = ${hash}, atualizado_em = now() WHERE id = ${ativa.id}`;
@@ -92,16 +92,16 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 			motivo: `Jokenpo · ${plano.nome}`,
 			voltarPara: `${SITE_URL}/membros/conta?id=${id}&t=${segredo}`,
 		});
-		if (!a.link) throw new PdvError('STATUS_INVALIDO', 'O Mercado Pago não abriu o pagamento agora. Tenta de novo em instantes.', 502);
+		if (!a.link) throw new PdvError('STATUS_INVALIDO', 'Não foi possível abrir o Mercado Pago. Tente novamente.', 502);
 		await db`UPDATE membro SET mp_assinatura = ${a.id}, mp_link = ${a.link} WHERE id = ${id}`;
 		destino = a.link;
 	}
-	await avisar(d.email, `Sua assinatura Jokenpo · ${plano.nome}`, [
-		`Oi, ${primeiroNome(d.nome)}! Recebemos o seu pedido de assinatura (${plano.nome}, ${brl(plano.precoCentavos)} por mês).`,
+	await avisar(d.email, `Sua assinatura ${plano.nome} na Jokenpo`, [
+		`Olá, ${primeiroNome(d.nome)}! Sua assinatura do plano ${plano.nome} (${brl(plano.precoCentavos)}/mês) foi registrada.`,
 		d.forma === 'CARTAO'
-			? 'Assim que o Mercado Pago aprovar o cartão, o seu mês começa e vale na loja: é só dizer seu nome ou CPF no balcão.'
-			: 'Falta pagar o Pix do primeiro mês. Depois, todo mês a gente manda um lembrete por e-mail com o Pix do mês seguinte.',
-		'Para pagar, ver ou cancelar a sua assinatura, guarde este link (ele é só seu):',
+			? 'Assim que o Mercado Pago aprovar o cartão, seu mês começa a valer. No balcão, basta informar seu nome ou CPF.'
+			: 'Falta pagar o Pix do primeiro mês para ativar. Nos próximos meses, enviaremos o Pix por e-mail antes do vencimento.',
+		'Guarde este link pessoal para pagar, acompanhar ou cancelar sua assinatura:',
 		conta,
 	]).catch((error) => console.error('[assinaturas] e-mail de cadastro não saiu', error instanceof Error ? error.message : error));
 	return { redirecionar: destino };
@@ -111,7 +111,7 @@ async function avisar(para: string, assunto: string, linhas: string[]) {
 	await enviarEmail({
 		para,
 		assunto,
-		texto: [...linhas, '', 'Jokenpo · Shopping New Way Center, loja 24 · Natal/RN', 'Dúvidas: responda este e-mail ou chame no WhatsApp.'].join('\n\n'),
+		texto: [...linhas, '', 'Jokenpo · Shopping New Way Center, loja 24 · Natal/RN · Seg a Sáb, 14h às 22h', 'Dúvidas? Responda a este e-mail ou fale conosco no WhatsApp.'].join('\n\n'),
 		de: 'Jokenpo',
 		responderPara: 'contato@jokenpo.cards',
 	});
@@ -130,12 +130,12 @@ export async function pixDaMensalidade(id: string, segredo: string): Promise<Pix
 	if (!m) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Link inválido.', 404);
 	const { planos, assinaturaOnline } = await planosDoSite();
 	const plano = planos.find((p) => p.nivel === m.nivel);
-	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'O pagamento pelo site está pausado agora. Paga no balcão da loja.', 503);
-	if (m.forma !== 'PIX') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura é no cartão: o Mercado Pago cobra sozinho todo mês.', 409);
+	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'O pagamento pelo site está pausado. Pague no balcão da loja.', 503);
+	if (m.forma !== 'PIX') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura é paga no cartão, com cobrança automática todo mês.', 409);
 	// Check before (fast message) and again with the member row locked, once the Pix exists (it may have been cancelled
 	// or paid in another tab meanwhile)
 	const conferir = (linha: { status: string; pago_ate: Date | null }) => {
-		if (linha.status === 'CANCELADA') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura foi cancelada. Para voltar, assine de novo.', 409);
+		if (linha.status === 'CANCELADA') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura foi cancelada. Para voltar, escolha um plano novamente.', 409);
 		if (!podePagarPix(linha.pago_ate)) {
 			throw new PdvError('STATUS_INVALIDO', `Seu mês está pago até ${data(linha.pago_ate!)}. O Pix do mês seguinte libera 5 dias antes.`, 409);
 		}
@@ -168,7 +168,7 @@ export async function cancelarPeloLink(id: string, segredo: string) {
 			// already cancelled there (missed webhook): go on and cancel here too
 			const noMp = await buscarAssinatura(linha.mp_assinatura).catch(() => null);
 			if (noMp?.status !== 'cancelled') {
-				throw new PdvError('STATUS_INVALIDO', 'O Mercado Pago não respondeu agora e o cartão continuaria sendo cobrado. Tenta de novo em instantes.', 502);
+				throw new PdvError('STATUS_INVALIDO', 'Não foi possível cancelar agora. Tente novamente.', 502);
 			}
 		}
 	}
@@ -176,11 +176,11 @@ export async function cancelarPeloLink(id: string, segredo: string) {
 	await cancelarPixAntigos({ membroId: id });
 	await registrarCancelamento(id, 'Cancelada pelo membro no site');
 	const [depois] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
-	await avisar(depois.email, 'Assinatura Jokenpo cancelada', [
-		`Oi, ${primeiroNome(depois.nome)}! Sua assinatura foi cancelada e não renova mais.`,
+	await avisar(depois.email, 'Assinatura cancelada | Jokenpo', [
+		`Olá, ${primeiroNome(depois.nome)}. Confirmamos o cancelamento da sua assinatura na Jokenpo.`,
 		depois.pago_ate && depois.pago_ate > new Date()
-			? `O mês já pago continua valendo até ${data(depois.pago_ate)}.`
-			: 'Se quiser voltar, é só assinar de novo no site ou no balcão.',
+			? `Seu mês já pago continua válido até ${data(depois.pago_ate)}.`
+			: 'Quando quiser voltar, é só escolher um plano novamente em nosso site.',
 	]).catch(() => {});
 	return paraMembro(depois);
 }
@@ -221,11 +221,13 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 		const { segredo, hash } = novoSegredo();
 		const venceu = m.pago_ate! < agora;
 		try {
-			await avisar(m.email, venceu ? 'Sua assinatura Jokenpo venceu' : 'Pix da sua assinatura Jokenpo', [
-				`Oi, ${primeiroNome(m.nome)}! ${venceu ? `Seu mês venceu em ${data(m.pago_ate!)}.` : `Seu mês vence em ${data(m.pago_ate!)}.`}`,
-				`Para continuar${plano ? ` (${plano.nome}, ${brl(plano.precoCentavos)})` : ''}, é só gerar o Pix por este link:`,
+			await avisar(m.email, venceu ? 'Sua assinatura venceu | Jokenpo' : 'Seu Pix de renovação | Jokenpo', [
+				venceu
+					? `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo venceu em ${data(m.pago_ate!)}.`
+					: `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo termina em ${data(m.pago_ate!)}.`,
+				plano ? `Para continuar no plano ${plano.nome} (${brl(plano.precoCentavos)}/mês), gere o Pix pelo link abaixo:` : 'Para continuar, gere o Pix pelo link abaixo:',
 				linkDaConta(m.id, segredo),
-				'Este link substitui os dos e-mails anteriores. Se já pagou na loja, pode ignorar este e-mail. Para não receber mais, cancele pelo mesmo link.',
+				'Este link substitui os anteriores. Se você já pagou na loja, desconsidere esta mensagem. Para parar de renovar, cancele pelo mesmo link.',
 			]);
 			await db`UPDATE membro SET token_hash = ${hash}, lembrete_em = now() WHERE id = ${m.id}`;
 			lembretes++;

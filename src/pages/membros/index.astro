@@ -25,6 +25,20 @@ const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', c
 const cores = ['yellow', 'cyan', 'pink'] as const;
 const maiorNivel = Math.max(0, ...planos.map((p) => p.nivel));
 const whatsappTexto = encodeURIComponent('Oi, Jokenpo! Quero saber da assinatura.');
+const regras = [
+	{
+		lead: 'Inscrições em torneios:',
+		text: 'Use nos torneios semanais de Pokémon, Yu-Gi-Oh! ou One Piece. No balcão, informe seu nome ou CPF. Cada inscrição conta integralmente para a premiação.',
+	},
+	{ lead: 'Consumação na loja:', text: 'Válida para lanches, bebidas e produtos da loja. Não pode ser usada para pagar a mensalidade.' },
+	{
+		lead: 'Validade de 1 mês:',
+		text: 'Cada pagamento vale por 1 mês a partir da data em que foi pago. Inscrições e consumação não usadas vencem ao final do mês.',
+	},
+	{ lead: 'Desconto não acumulativo:', text: 'O desconto de 5% do plano superior não soma com promoções nem com o desconto do Pix; vale sempre o maior desconto.' },
+	{ lead: 'Cancele quando quiser:', text: 'Cancele pelo link pessoal enviado por e-mail; o mês já pago continua valendo. Em compras pelo site, há reembolso em até 7 dias.' },
+	{ lead: 'Assinatura no balcão:', text: 'Você também pode assinar e renovar diretamente na loja com cartão, Pix ou dinheiro.' },
+];
 
 const jsonLd = planos.length
 	? [
@@ -46,27 +60,26 @@ const jsonLd = planos.length
 ---
 
 <BaseLayout
-	title="Assinatura Jokenpo · torneios semanais e consumação todo mês"
-	description="Planos mensais da Jokenpo: inscrições nos torneios semanais de Pokémon, Yu-Gi-Oh! e One Piece, consumação na loja e desconto nas compras. Cartão, Pix ou no balcão."
+	title="Assinatura Jokenpo | Planos mensais"
+	description="Assine um plano mensal da Jokenpo e ganhe inscrições em torneios semanais e consumação na loja."
 	path="/membros"
 	jsonLd={jsonLd}
 >
 	<div class="membros" data-membros>
 		<header class="membros-intro">
 			<p class="eyebrow">Assinatura mensal</p>
-			<h1>Joga toda semana <span>sem pensar na inscrição</span></h1>
-			<p class="membros-lead">
-				Um plano por mês com inscrições nos torneios semanais e consumação pra gastar na loja. Cancela quando quiser.
-			</p>
+			<h1>Jogue mais, <span>pague menos na Jokenpo</span></h1>
+			<p class="membros-lead">Escolha seu plano mensal para garantir inscrições em torneios semanais e consumação na loja.</p>
 		</header>
 
 		{
 			planos.length === 0 ? (
 				<p class="membros-vazio">
-					Os planos aparecem aqui assim que o sistema da loja sincronizar.{' '}
+					Os planos não estão disponíveis agora. Pergunte{' '}
 					<a href={`https://wa.me/${whatsappNumber}?text=${whatsappTexto}`} target="_blank" rel="noopener noreferrer">
-						Pergunta no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
-					</a>.
+						no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
+					</a>
+					.
 				</p>
 			) : (
 				<ol class="planos" role="list" aria-label="Planos">
@@ -76,7 +89,7 @@ const jsonLd = planos.length
 							<h2 class="plano-nome">{p.nome}</h2>
 							<p class="plano-preco">
 								<strong>{brl(p.precoCentavos)}</strong>
-								<span>por mês</span>
+								<span>/mês</span>
 							</p>
 							<ul class="plano-itens" role="list">
 								<li>
@@ -87,18 +100,18 @@ const jsonLd = planos.length
 								</li>
 								{p.descontoBp > 0 && (
 									<li>
-										<b>{(p.descontoBp / 100).toLocaleString('pt-BR')}%</b> de desconto em todas as compras
+										<b>{(p.descontoBp / 100).toLocaleString('pt-BR')}%</b> de desconto em compras
 									</li>
 								)}
 							</ul>
 							{p.inscricoes > 0 && p.precoCentavos > p.consumacaoCentavos && (
 								<p class="plano-conta">
-									Tirando a consumação, cada inscrição sai por {brl(Math.round((p.precoCentavos - p.consumacaoCentavos) / p.inscricoes))}.
+									Sai a {brl(Math.round((p.precoCentavos - p.consumacaoCentavos) / p.inscricoes))} por inscrição descontando a consumação
 								</p>
 							)}
 							{assinaturaOnline && (
-								<a class="button button-yellow plano-cta" href="#assinar" data-plano={p.nivel} aria-label={`Escolher este plano: ${p.nome}`}>
-									Escolher este plano
+								<a class="button button-yellow plano-cta" href="#assinar" data-plano={p.nivel} aria-label={`Escolher plano: ${p.nome}`}>
+									Escolher plano
 								</a>
 							)}
 						</li>
@@ -110,21 +123,11 @@ const jsonLd = planos.length
 		<section class="regras" aria-labelledby="regras-titulo">
 			<h2 id="regras-titulo">Como funciona</h2>
 			<ul role="list">
-				<li>
-					<b>Inscrição pelo plano.</b> Vale nos torneios semanais (Pokémon, Yu-Gi-Oh! e One Piece). É só dizer seu nome ou CPF no
-					balcão: a inscrição sai do plano e conta inteira na premiação.
-				</li>
-				<li><b>Consumação.</b> Pra usar em snacks, bebidas e produtos da loja. Não paga a mensalidade.</li>
-				<li>
-					<b>Vale por 1 mês.</b> Cada mensalidade abre 1 mês a partir do pagamento. Inscrições e consumação que sobrarem vencem
-					no fim do mês.
-				</li>
-				<li><b>Desconto não soma.</b> Com promoção ou desconto do Pix no mesmo item, vale o maior.</li>
-				<li>
-					<b>Cancela quando quiser,</b> pelo link que chega no seu e-mail. O mês já pago continua valendo. Comprou pelo site e se
-					arrependeu em até 7 dias? Fala com a gente que devolvemos.
-				</li>
-				<li><b>Prefere pagar na loja?</b> Assina no balcão, no cartão, Pix ou dinheiro.</li>
+				{regras.map((r) => (
+					<li>
+						<b>{r.lead}</b> {r.text}
+					</li>
+				))}
 			</ul>
 		</section>
 
@@ -132,71 +135,69 @@ const jsonLd = planos.length
 			planos.length > 0 &&
 				(assinaturaOnline ? (
 					<section class="assinar" id="assinar" aria-labelledby="assinar-titulo">
-						<h2 id="assinar-titulo" tabindex="-1">Assinar</h2>
-						<form class="assinar-form" data-role="form" novalidate>
-							<fieldset class="opcoes">
-								<legend>Plano</legend>
+						<form class="form-panel form-grid" data-role="form" novalidate>
+							<h2 id="assinar-titulo" tabindex="-1">Dados da assinatura</h2>
+							<p class="form-alert" id="m-erro" data-role="erro" role="alert" hidden></p>
+							<p class="form-sucesso" data-role="sucesso" role="status" hidden></p>
+							<fieldset class="form-choices">
+								<legend class="form-legend">Plano</legend>
 								{planos.map((p) => (
-									<label class="opcao">
+									<label class="form-choice">
 										<input type="radio" name="nivel" value={p.nivel} required checked={p.nivel === planos[0].nivel} />
 										<span>
-											{p.nome} · <b>{brl(p.precoCentavos)}</b>/mês
+											{p.nome} · {brl(p.precoCentavos)}/mês
 										</span>
 									</label>
 								))}
 							</fieldset>
-							<fieldset class="opcoes">
-								<legend>Como pagar</legend>
-								<label class="opcao">
+							<fieldset class="form-choices">
+								<legend class="form-legend">Forma de pagamento</legend>
+								<label class="form-choice">
 									<input type="radio" name="forma" value="CARTAO" checked />
 									<span>
-										<b>Cartão de crédito</b>
-										<small>O Mercado Pago cobra sozinho todo mês.</small>
+										Cartão de crédito
+										<small>Cobrança automática todo mês pelo Mercado Pago.</small>
 									</span>
 								</label>
-								<label class="opcao">
+								<label class="form-choice">
 									<input type="radio" name="forma" value="PIX" />
 									<span>
-										<b>Pix todo mês</b>
-										<small>Você paga o primeiro agora e a gente manda o Pix do mês seguinte por e-mail.</small>
+										Pix mensal
+										<small>Enviamos o Pix do próximo mês por e-mail 5 dias antes do vencimento.</small>
 									</span>
 								</label>
 							</fieldset>
-							<div class="campos">
-								<div class="campo">
-									<label for="m-nome">Nome completo</label>
-									<input id="m-nome" name="nome" type="text" autocomplete="name" maxlength="80" required />
-								</div>
-								<div class="campo">
-									<label for="m-cpf">CPF</label>
-									<input id="m-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14" required />
-									<small id="m-cpf-ajuda">É assim que a loja acha seu plano no balcão.</small>
-								</div>
-								<div class="campo">
-									<label for="m-email">E-mail</label>
-									<input id="m-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required />
-									<small>O link da sua assinatura chega aqui. No cartão, use o e-mail da sua conta do Mercado Pago, se tiver.</small>
-								</div>
-								<div class="campo">
-									<label for="m-telefone">Telefone ou WhatsApp com DDD</label>
-									<input id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 9 0000-0000" maxlength="16" required />
-								</div>
+							<div class="form-field">
+								<label for="m-nome">Nome completo</label>
+								<input class="form-input" id="m-nome" name="nome" type="text" autocomplete="name" maxlength="80" required />
 							</div>
-							<label class="aceite">
+							<div class="form-field">
+								<label for="m-cpf">CPF</label>
+								<input class="form-input" id="m-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14" required aria-describedby="m-cpf-ajuda" />
+								<p class="form-help" id="m-cpf-ajuda">Usado para identificar sua assinatura no balcão.</p>
+							</div>
+							<div class="form-field">
+								<label for="m-email">E-mail</label>
+								<input class="form-input" id="m-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="m-email-ajuda" />
+								<p class="form-help" id="m-email-ajuda">Você receberá neste e-mail o link pessoal para gerenciar sua assinatura.</p>
+							</div>
+							<div class="form-field">
+								<label for="m-telefone">Celular com DDD</label>
+								<input class="form-input" id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="16" required />
+							</div>
+							<label class="form-check">
 								<input type="checkbox" name="aceite" required />
-								<span>Li como funciona: renova todo mês até eu cancelar, e o que sobrar no mês vence.</span>
+								<span>Concordo com a renovação mensal até o cancelamento e sei que saldos não usados vencem no mês.</span>
 							</label>
-							<p class="erro" id="m-erro" data-role="erro" role="alert" hidden></p>
-							<p class="sucesso" data-role="sucesso" role="status" hidden></p>
-							<button type="submit" class="button button-yellow" data-role="enviar">Continuar para o pagamento</button>
-							<p class="nota">O pagamento é no Mercado Pago. A Jokenpo não vê nem guarda o número do seu cartão.</p>
+							<button type="submit" class="button button-yellow form-submit" data-role="enviar">Assinar agora</button>
+							<p class="form-help">O pagamento é feito no Mercado Pago. A loja não tem acesso aos dados do seu cartão.</p>
 						</form>
 					</section>
 				) : (
 					<p class="membros-vazio">
-						A assinatura pelo site está pausada agora. Assina no balcão ou{' '}
+						A assinatura pelo site está pausada. Assine no balcão da loja ou{' '}
 						<a href={`https://wa.me/${whatsappNumber}?text=${whatsappTexto}`} target="_blank" rel="noopener noreferrer">
-							chama no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
+							no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
 						</a>
 						.
 					</p>
@@ -395,15 +396,14 @@ const jsonLd = planos.length
 		margin-bottom: clamp(2.5rem, 5vw, 3.5rem);
 	}
 
-	.regras h2,
-	.assinar h2 {
+	.regras h2 {
 		margin: 0 0 1rem;
 		font-size: clamp(2rem, 0.8rem + 4vw, 3rem);
 		line-height: 0.92;
 	}
 
 	.assinar h2:focus-visible {
-		outline: 3px solid var(--cyan);
+		outline: 2px solid var(--ink);
 		outline-offset: 4px;
 	}
 
@@ -421,146 +421,24 @@ const jsonLd = planos.length
 		color: var(--white);
 	}
 
-	/* Formulário: superfície clara, mesma linguagem da sacola da /loja */
-	.assinar-form {
-		display: grid;
-		gap: 1.25rem;
-		padding: clamp(1.25rem, 3vw, 2rem);
-		border: 2px solid var(--ink);
-		border-radius: var(--radius-card);
-		background: var(--surface-warm);
-		box-shadow: var(--shadow-hard-surface);
-		color: var(--ink);
-	}
-
-	.opcoes {
-		display: grid;
-		gap: 0.5rem;
+	.assinar .form-panel h2 {
 		margin: 0;
-		padding: 0;
-		border: 0;
+		font: 700 1.25rem/1.3 var(--font-body);
 	}
 
-	.opcoes legend,
-	.campo label {
-		margin-bottom: 0.375rem;
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-
-	.opcao,
-	.aceite {
-		display: flex;
-		align-items: flex-start;
-		gap: 0.75rem;
-		min-block-size: 44px;
-		padding: 0.625rem 0.875rem;
-		border: 2px solid var(--ink);
-		border-radius: 12px;
-		background: var(--white);
-		cursor: pointer;
-		font-size: 0.9375rem;
-		line-height: 1.4;
-	}
-
-	.opcao:has(input:checked) {
-		background: color-mix(in srgb, var(--yellow) 35%, var(--white));
-	}
-
-	.opcao span,
-	.campo {
-		display: grid;
-		gap: 0.125rem;
-	}
-
-	.opcao small,
-	.campo small {
-		color: var(--ink-muted);
-		font-size: 0.8125rem;
-	}
-
-	.opcao input,
-	.aceite input {
-		flex: none;
-		inline-size: 1.25rem;
-		block-size: 1.25rem;
-		margin-top: 0.0625rem;
-		accent-color: var(--ink);
-	}
-
-	.opcao:has(input:focus-visible),
-	.aceite:has(input:focus-visible) {
-		outline: 3px solid var(--ink);
-		outline-offset: 2px;
-	}
-
-	.campos {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-		gap: 1rem;
-	}
-
-	.campo input {
-		inline-size: 100%;
-		min-inline-size: 0;
-		min-block-size: 48px;
-		padding: 0.625rem 0.875rem;
-		border: 2px solid var(--ink);
-		border-radius: 12px;
-		background: var(--white);
-		color: var(--ink);
-		font: inherit;
-		font-size: 1rem;
-	}
-
-	.campo input:focus-visible {
-		outline: 3px solid var(--ink);
-		outline-offset: 2px;
-	}
-
-	.campo input[aria-invalid='true'] {
-		border-color: var(--pink);
-	}
-
-	.erro,
-	.sucesso {
+	.form-sucesso {
 		margin: 0;
-		padding: 0.625rem 0.75rem;
-		border-left: 4px solid var(--pink);
-		border-radius: 8px;
-		background: color-mix(in srgb, var(--pink) 12%, var(--white));
+		padding: 0.75rem 1rem;
+		border: 1px solid oklch(0.6 0.12 220);
+		border-radius: 10px;
+		background: oklch(0.96 0.03 220);
+		color: var(--ink);
 		font-size: 0.875rem;
-		font-weight: 600;
+		line-height: 1.45;
 	}
 
-	.sucesso {
-		border-left-color: var(--cyan);
-		background: color-mix(in srgb, var(--cyan) 16%, var(--white));
-	}
-
-	.erro[hidden],
-	.sucesso[hidden] {
+	.form-sucesso[hidden] {
 		display: none;
-	}
-
-	.assinar-form .button {
-		justify-self: start;
-		box-shadow: 4px 4px 0 var(--ink);
-	}
-
-	.assinar-form .button:focus-visible {
-		box-shadow: 0 0 0 2px var(--ink), 0 0 0 5px var(--yellow);
-	}
-
-	.assinar-form .button:disabled {
-		cursor: progress;
-		opacity: 0.75;
-	}
-
-	.nota {
-		margin: 0;
-		color: var(--ink-muted);
-		font-size: 0.8125rem;
 	}
 
 	.voltar a {
@@ -571,15 +449,8 @@ const jsonLd = planos.length
 	}
 
 	@media (forced-colors: active) {
-		.plano,
-		.assinar-form,
-		.opcao,
-		.aceite {
+		.plano {
 			border-color: CanvasText;
-		}
-
-		.opcao:has(input:checked) {
-			outline: 2px solid Highlight;
 		}
 	}
 </style>

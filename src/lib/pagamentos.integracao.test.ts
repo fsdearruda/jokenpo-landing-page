@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from './db';
 import { assinar, cancelarPeloLink, faxinaDasAssinaturas, membroPeloLink, pixDaMensalidade } from './assinaturas';
-import { conciliarPixVencidos, estornarPendentes, pixDoPedido, processarCobrancaMp } from './pagamentos';
+import { carteiraDoPedido, conciliarPixVencidos, estornarPendentes, lerDadosPagamento, pagarPedido, processarCobrancaMp } from './pagamentos';
 import { cloudPdv, confirmarEventos, estadoDaSincronizacao, listarEventos, receberEstoque } from './pdv/cloud';
 import type { EnvioEstoque, PlanoFoto } from './pdv/sync';
 import { POST as webhook } from '../pages/api/mercadopago/webhook';
@@ -24,6 +24,7 @@ let assinaturaMp: Record<string, unknown> = {};
 let cobrancaMp: Record<string, unknown> = {};
 let pagamentoMp: Record<string, unknown> = {};
 let nOrder = 0;
+const preferencias: Record<string, unknown>[] = [];
 
 const fetchFalso = vi.fn(async (entrada: string | URL | Request, init?: RequestInit) => {
 	const url = new URL(String(entrada));
@@ -37,6 +38,19 @@ const fetchFalso = vi.fn(async (entrada: string | URL | Request, init?: RequestI
 	}
 	if (metodo === 'POST' && url.pathname === '/v1/orders') {
 		const id = `ORD${++nOrder}`;
+		const pm = corpo.transactions.payments[0].payment_method;
+		if (pm.type !== 'bank_transfer') {
+			// card: tok-ok approves, tok-analise stays in review, tok-recusa is refused, tok-invalido is a 400
+			if (pm.token === 'tok-invalido') return resposta({ errors: [{ code: 'invalid_card_token' }] }, 400);
+			const [status, detalhe] = pm.token === 'tok-ok' ? ['processed', 'accredited'] : pm.token === 'tok-analise' ? ['processing', 'in_review'] : ['failed', 'insufficient_amount'];
+			const o: Order = {
+				id, status, status_detail: detalhe, external_reference: corpo.external_reference, total_amount: corpo.total_amount,
+				...(status === 'processed' ? { total_paid_amount: corpo.total_amount } : {}),
+				transactions: { payments: [{ id: `PAY${nOrder}`, status, payment_method: pm }] },
+			};
+			orders.set(id, o);
+			return resposta(o, 201);
+		}
 		const o: Order = {
 			id, status: 'action_required', status_detail: 'waiting_transfer', external_reference: corpo.external_reference, total_amount: corpo.total_amount,
 			transactions: { payments: [{ id: `PAY${nOrder}`, status: 'action_required', payment_method: { id: 'pix', type: 'bank_transfer', qr_code: `pix-${id}`, qr_code_base64: 'iVBOR', ticket_url: 'https://mp/t' } }] },
@@ -68,6 +82,11 @@ const fetchFalso = vi.fn(async (entrada: string | URL | Request, init?: RequestI
 		if (metodo === 'PUT') assinaturaMp = { ...assinaturaMp, status: corpo.status };
 		return resposta(assinaturaMp);
 	}
+	if (metodo === 'POST' && url.pathname === '/checkout/preferences') {
+		preferencias.push(corpo);
+		return resposta({ id: `PREF${preferencias.length}`, init_point: 'https://mp/checkout' }, 201);
+	}
+	if (metodo === 'POST' && /^\/v1\/payments\/[^/]+\/refunds$/.test(url.pathname)) return resposta({ id: 1, status: 'approved' }, 201);
 	if (url.pathname.startsWith('/authorized_payments/')) return resposta(cobrancaMp);
 	if (url.pathname.startsWith('/v1/payments/')) return resposta(pagamentoMp);
 	return resposta({ message: `rota de teste não existe: ${metodo} ${url.pathname}` }, 404);
@@ -96,6 +115,7 @@ beforeEach(async () => {
 	seq = 0;
 	orders.clear();
 	nOrder = 0;
+	preferencias.length = 0;
 	emails.length = 0;
 	chamadas.length = 0;
 	delete process.env.MP_WEBHOOK_SECRET;
@@ -107,47 +127,153 @@ afterAll(async () => {
 	await sql().end();
 });
 
-/** Pedido criado no site e confirmado pela loja (PAGAMENTO_PENDENTE com o total no Pix). */
-async function pedidoSeparado() {
-	const p = await cloudPdv.criarPedido({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000' });
-	await receberEstoque(
-		envio({ pedidos: [{ pedidoId: p.id, numeroPdv: 31, status: 'PAGAMENTO_PENDENTE', validoAte: new Date(Date.now() + 48 * 3_600_000).toISOString(), motivo: null, totalPixCentavos: 2375 }] }),
-		3,
-	);
-	return p;
-}
+const avisoPagamento = (id: string) =>
+	webhook({ request: new Request('http://localhost/api/mercadopago/webhook', { method: 'POST', body: JSON.stringify({ type: 'payment', action: 'payment.updated', data: { id } }) }), url: new URL('http://localhost/api/mercadopago/webhook') } as never);
 
-describe('Pix do pedido', () => {
-	it('só oferece depois da loja separar, com o PC no contrato 3', async () => {
-		const p = await cloudPdv.criarPedido({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990001' });
-		expect((await cloudPdv.buscarPedido(p.id, true)).pagavelOnline).toBe(false);
-		const separado = await pedidoSeparado();
-		const lido = await cloudPdv.buscarPedido(separado.id, true);
-		expect(lido).toMatchObject({ status: 'PAGAMENTO_PENDENTE', totalPixCentavos: 2375, pagavelOnline: true });
-		expect((await cloudPdv.buscarPedido(separado.id, false)).pagavelOnline).toBe(false); // Mercado Pago desligado
-		await receberEstoque(envio(), 2); // PC antigo
-		expect((await cloudPdv.buscarPedido(separado.id, true)).pagavelOnline).toBe(false);
+/** Checkout order (waiting for payment): Shield R$ 25,00, R$ 23,75 no Pix. */
+const novoPedido = (telefone = '84999990000') =>
+	cloudPdv.criarPedido({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: telefone, emailContato: 'Ana@Exemplo.com' });
+const cartao = (token: string, parcelas = 3) =>
+	({ meio: 'credit_card', token, metodoId: 'master', parcelas, identificacao: { type: 'CPF', number: '52998224725' } }) as const;
+const eventosDoPdv = async () => (await listarEventos(0, 50, 3)).map((e) => ({ tipo: e.tipo, pedidoId: e.pedidoId, payload: e.payload }));
+
+describe('checkout', () => {
+	it('cria o pedido esperando pagamento: segura o estoque e não manda nada para o PDV', async () => {
+		const p = await novoPedido();
+		expect(p).toMatchObject({ status: 'AGUARDANDO_PAGAMENTO', totalCentavos: 2500, totalPixCentavos: 2375 });
+		expect(Date.parse(p.pagarAte!) - Date.now()).toBeGreaterThan(30 * 60_000);
+		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(4);
+		expect(await eventosDoPdv()).toEqual([]);
+		await expect(cloudPdv.criarPedido({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana', telefoneContato: '84999990001', emailContato: 'x' })).rejects.toThrow(/e-mail/);
+		await receberEstoque(envio(), 2); // PC antigo não entende pagamento no cartão
+		await expect(novoPedido('84999990002')).rejects.toMatchObject({ code: 'LOJA_OFFLINE' });
 	});
 
-	it('gera o Pix uma vez, aprova pelo aviso consultando o Mercado Pago e manda para o PDV', async () => {
-		const p = await pedidoSeparado();
-		const pix = await pixDoPedido(p.id, 'Ana@Exemplo.com');
-		expect(pix).toMatchObject({ status: 'PENDENTE', valorCentavos: 2375, qrCode: 'pix-ORD1' });
+	it('Pix: gera uma vez, aprova pelo aviso e só então manda o pedido e o pagamento para o PDV', async () => {
+		const p = await novoPedido();
+		const r = await pagarPedido(p.id, { meio: 'pix' });
+		expect(r).toMatchObject({ status: 'PENDENTE', pagamento: { metodo: 'PIX', valorCentavos: 2375, qrCode: 'pix-ORD1' } });
 		expect(orders.get('ORD1')).toMatchObject({ total_amount: '23.75', external_reference: `ped-${p.id}` });
-		await pixDoPedido(p.id, 'ana@exemplo.com');
+		await pagarPedido(p.id, { meio: 'pix' });
 		expect(chamadas.filter((c) => c === 'POST /v1/orders')).toHaveLength(1);
 
-		// aviso antes de pagar não aprova
 		expect(await (await avisoOrder('ORD1')).json()).toMatchObject({ resultado: 'PENDENTE' });
+		expect(await eventosDoPdv()).toEqual([]);
 		pagarOrder('ORD1');
 		expect(await (await avisoOrder('ORD1')).json()).toMatchObject({ resultado: 'APROVADO' });
 		expect(await (await avisoOrder('ORD1')).json()).toMatchObject({ resultado: 'APROVADO' }); // repetido
 
-		expect((await cloudPdv.buscarPedido(p.id, true)).status).toBe('PAGO');
-		const eventos = await listarEventos(0, 50, 3);
-		const pagamento = eventos.filter((e) => e.tipo === 'PAGAMENTO_APROVADO');
-		expect(pagamento).toHaveLength(1);
-		expect(pagamento[0]).toMatchObject({ pedidoId: p.id, payload: { pagamentoId: 'PAY1', valorCentavos: 2375, metodo: 'PIX' } });
+		expect((await cloudPdv.buscarPedido(p.id)).status).toBe('PAGO');
+		expect(await eventosDoPdv()).toEqual([
+			{ tipo: 'PEDIDO_CRIADO', pedidoId: p.id, payload: expect.objectContaining({ numero: p.numero, nomeContato: 'Ana Souza', descontoPixBp: 500 }) },
+			{ tipo: 'PAGAMENTO_APROVADO', pedidoId: p.id, payload: expect.objectContaining({ pagamentoId: 'PAY1', valorCentavos: 2375, metodo: 'PIX' }) },
+		]);
+		// a foto do PDV que já inclui o pedido não desconta duas vezes
+		await receberEstoque(envio({ eventosAplicadosAte: 2, itens: [{ ...envio().itens[0], disponivel: 4 }] }), 3);
+		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(4);
+	});
+
+	it('cartão aprovado na hora: preço cheio, com parcelas', async () => {
+		const p = await novoPedido();
+		expect(await pagarPedido(p.id, cartao('tok-ok'))).toMatchObject({ status: 'APROVADO', pagamento: { metodo: 'CREDITO', status: 'APROVADO', valorCentavos: 2500 } });
+		expect(orders.get('ORD1')).toMatchObject({ total_amount: '25.00' });
+		const [linha] = await sql()`SELECT parcelas FROM mp_pagamento`;
+		expect(linha.parcelas).toBe(3);
+		expect((await eventosDoPdv()).map((e) => [e.tipo, e.payload.metodo ?? null, e.payload.valorCentavos ?? null])).toEqual([
+			['PEDIDO_CRIADO', null, null],
+			['PAGAMENTO_APROVADO', 'CREDITO', 2500],
+		]);
+		await expect(pagarPedido(p.id, cartao('tok-ok'))).rejects.toThrow(/já foi pago/);
+	});
+
+	it('cartão recusado ou inválido: nada é gravado nem enviado, e dá para tentar de novo', async () => {
+		const p = await novoPedido();
+		expect(await pagarPedido(p.id, cartao('tok-recusa'))).toMatchObject({ status: 'RECUSADO', mensagem: expect.stringMatching(/limite/) });
+		expect(await pagarPedido(p.id, cartao('tok-invalido'))).toMatchObject({ status: 'RECUSADO' });
+		expect(await sql()`SELECT id FROM mp_pagamento`).toHaveLength(0);
+		expect(await eventosDoPdv()).toEqual([]);
+		expect(await pagarPedido(p.id, { meio: 'debit_card', token: 'tok-ok', metodoId: 'debmaster', parcelas: 1 })).toMatchObject({ status: 'APROVADO', pagamento: { metodo: 'DEBITO' } });
+	});
+
+	it('cartão em análise fica pendente (sem cobrar de novo) até o aviso', async () => {
+		const p = await novoPedido();
+		expect(await pagarPedido(p.id, cartao('tok-analise'))).toMatchObject({ status: 'PENDENTE' });
+		expect(await pagarPedido(p.id, cartao('tok-ok'))).toMatchObject({ status: 'PENDENTE' });
+		expect(chamadas.filter((c) => c === 'POST /v1/orders')).toHaveLength(1);
+		pagarOrder('ORD1');
+		expect(await (await avisoOrder('ORD1')).json()).toMatchObject({ resultado: 'APROVADO' });
+		expect((await cloudPdv.buscarPedido(p.id)).status).toBe('PAGO');
+	});
+
+	it('trocar do Pix para o cartão cancela o Pix aberto; se o Pix já tinha sido pago, vale ele', async () => {
+		const p = await novoPedido();
+		await pagarPedido(p.id, { meio: 'pix' });
+		expect(await pagarPedido(p.id, cartao('tok-ok'))).toMatchObject({ status: 'APROVADO', pagamento: { metodo: 'CREDITO' } });
+		expect(orders.get('ORD1')?.status).toBe('canceled');
+
+		const q = await novoPedido('84999990003');
+		await pagarPedido(q.id, { meio: 'pix' });
+		pagarOrder('ORD3');
+		expect(await pagarPedido(q.id, cartao('tok-ok'))).toMatchObject({ status: 'APROVADO', pagamento: { metodo: 'PIX' } });
+		expect(chamadas.filter((c) => c === 'POST /v1/orders')).toHaveLength(3); // nenhum cartão para o segundo pedido
+	});
+
+	it('acabou no balcão: a loja recusa, o pagamento é devolvido e o cliente vê o motivo', async () => {
+		const p = await novoPedido();
+		await pagarPedido(p.id, cartao('tok-ok'));
+		const [criado, pago] = await listarEventos(0, 50, 3);
+		const { estornar } = await confirmarEventos([
+			{ eventoId: criado.id, status: 'RECUSADO', motivo: 'ESTOQUE_INSUFICIENTE', pedido: { pedidoId: p.id, numeroPdv: 31, status: 'RECUSADO', validoAte: null, motivo: 'Sem estoque: Shield' } },
+			{ eventoId: pago.id, status: 'RECUSADO', motivo: 'PEDIDO_ENCERRADO', pedido: { pedidoId: p.id, numeroPdv: 31, status: 'RECUSADO', validoAte: null, motivo: 'Sem estoque: Shield' } },
+		], 3);
+		expect(estornar).toBe(1);
+		expect(await estornarPendentes()).toEqual({ estornados: 1, falhas: 0 });
+		expect(chamadas).toContain('POST /v1/orders/ORD1/refund');
+		expect(await cloudPdv.buscarPedido(p.id)).toMatchObject({ status: 'RECUSADO', motivo: 'Pagamento devolvido: Sem estoque: Shield' });
+	});
+
+	it('sem pagamento a tempo expira e solta o estoque; Pix pago em cima da hora ainda vai para a loja', async () => {
+		const p = await novoPedido();
+		await pagarPedido(p.id, { meio: 'pix' });
+		await sql()`UPDATE pdv_pedido SET criado_em = now() - interval '40 minutes'`;
+		expect(await cloudPdv.buscarPedido(p.id)).toMatchObject({ status: 'EXPIRADO', motivo: 'Pagamento não concluído a tempo' });
+		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(5);
+		await expect(pagarPedido(p.id, cartao('tok-ok'))).rejects.toThrow(/tempo para pagar/);
+		pagarOrder('ORD1');
+		expect(await (await avisoOrder('ORD1')).json()).toMatchObject({ resultado: 'APROVADO' });
+		expect((await eventosDoPdv()).map((e) => e.tipo)).toEqual(['PEDIDO_CRIADO', 'PAGAMENTO_APROVADO']);
+	});
+
+	it('saldo do Mercado Pago: preferência com preço cheio e aviso de pagamento (uma vez só)', async () => {
+		const p = await novoPedido();
+		expect(await carteiraDoPedido(p.id)).toEqual({ preferenciaId: 'PREF1' });
+		expect(preferencias[0]).toMatchObject({ external_reference: `ped-${p.id}`, metadata: { canal: 'carteira' }, items: [{ unit_price: 25 }] });
+		pagamentoMp = { id: 555, status: 'approved', transaction_amount: 25, date_approved: new Date().toISOString(), external_reference: `ped-${p.id}`, payment_type_id: 'account_money', metadata: { canal: 'carteira' } };
+		expect(await (await avisoPagamento('555')).json()).toMatchObject({ resultado: 'APROVADO' });
+		expect(await (await avisoPagamento('555')).json()).toMatchObject({ resultado: 'REPETIDO' });
+		expect((await eventosDoPdv())[1]).toMatchObject({ tipo: 'PAGAMENTO_APROVADO', payload: { pagamentoId: '555', metodo: 'DEBITO', valorCentavos: 2500 } });
+		// pagamento que não veio do checkout (ex.: maquininha) não é pedido
+		pagamentoMp = { ...pagamentoMp, id: 556, metadata: {} };
+		expect(await (await avisoPagamento('556')).json()).toMatchObject({ resultado: 'IGNORADO' });
+		// pago duas vezes: o segundo é devolvido pela API de pagamentos
+		pagamentoMp = { ...pagamentoMp, id: 557, metadata: { canal: 'carteira' } };
+		expect(await (await avisoPagamento('557')).json()).toMatchObject({ resultado: 'ESTORNAR' });
+		expect(chamadas).toContain('POST /v1/payments/557/refunds'); // the webhook refunds right away
+		const linhas = await sql()`SELECT mp_pagamento_id, status FROM mp_pagamento ORDER BY criado_em`;
+		expect(linhas.map((l) => [l.mp_pagamento_id, l.status])).toEqual([['555', 'APROVADO'], ['557', 'ESTORNADO']]);
+	});
+
+	it('lê o que o Payment Brick manda e recusa o resto', () => {
+		expect(lerDadosPagamento({ selectedPaymentMethod: 'bank_transfer', formData: { payment_method_id: 'pix' } })).toEqual({ meio: 'pix' });
+		const card = { token: 'ff8080814c11e237014c1ff593b57b4d', payment_method_id: 'master', installments: 6, payer: { identification: { type: 'CPF', number: '529.982.247-25' } } };
+		expect(lerDadosPagamento({ selectedPaymentMethod: 'credit_card', formData: card })).toEqual({
+			meio: 'credit_card', token: card.token, metodoId: 'master', parcelas: 6, identificacao: { type: 'CPF', number: '52998224725' },
+		});
+		expect(lerDadosPagamento({ selectedPaymentMethod: 'debit_card', formData: { ...card, installments: 6 } })).toMatchObject({ parcelas: 1 });
+		expect(lerDadosPagamento({ selectedPaymentMethod: 'credit_card', formData: { ...card, installments: 13 } })).toBeNull();
+		expect(lerDadosPagamento({ selectedPaymentMethod: 'credit_card', formData: { ...card, token: 'x y' } })).toBeNull();
+		expect(lerDadosPagamento({ selectedPaymentMethod: 'ticket', formData: { payment_method_id: 'bolbradesco' } })).toBeNull();
+		expect(lerDadosPagamento(null)).toBeNull();
 	});
 
 	it('aviso de order que não é do site (maquininha do PDV) é ignorado', async () => {
@@ -155,71 +281,27 @@ describe('Pix do pedido', () => {
 		expect(await (await avisoOrder('ORDPOINT')).json()).toMatchObject({ resultado: 'IGNORADO' });
 	});
 
-	it('loja recusou o pagamento: devolve o Pix e mostra o motivo', async () => {
-		const p = await pedidoSeparado();
-		await pixDoPedido(p.id, 'ana@exemplo.com');
-		pagarOrder('ORD1');
-		await avisoOrder('ORD1');
-		const ev = (await listarEventos(0, 50, 3)).find((e) => e.tipo === 'PAGAMENTO_APROVADO')!;
-		const { estornar } = await confirmarEventos([
-			{ eventoId: ev.id, status: 'RECUSADO', motivo: 'PEDIDO_ENCERRADO', pedido: { pedidoId: p.id, numeroPdv: 31, status: 'CANCELADO', validoAte: null, motivo: 'Sem a cor pedida' } },
-		], 3);
-		expect(estornar).toBe(1);
-		expect(await estornarPendentes()).toEqual({ estornados: 1, falhas: 0 });
-		expect(chamadas).toContain('POST /v1/orders/ORD1/refund');
-		const pedido = await cloudPdv.buscarPedido(p.id, true);
-		expect(pedido).toMatchObject({ status: 'CANCELADO', motivo: 'Pagamento devolvido: Sem a cor pedida' });
-		const [linha] = await sql()`SELECT status FROM mp_pagamento`;
-		expect(linha.status).toBe('ESTORNADO');
-	});
-
 	it('Pix pago sem aviso (cliente fechou a página) é conciliado depois de vencer', async () => {
-		const p = await pedidoSeparado();
-		await pixDoPedido(p.id, 'ana@exemplo.com');
+		const p = await novoPedido();
+		await pagarPedido(p.id, { meio: 'pix' });
 		pagarOrder('ORD1');
 		await sql()`UPDATE mp_pagamento SET expira_em = now() - interval '10 minutes'`;
 		expect(await conciliarPixVencidos()).toEqual({ conferidos: 1, aprovados: 1 });
-		expect((await cloudPdv.buscarPedido(p.id, true)).status).toBe('PAGO');
-		expect((await listarEventos(0, 50, 3)).filter((e) => e.tipo === 'PAGAMENTO_APROVADO')).toHaveLength(1);
+		expect((await cloudPdv.buscarPedido(p.id)).status).toBe('PAGO');
 		expect(await conciliarPixVencidos()).toEqual({ conferidos: 0, aprovados: 0 });
 	});
 
-	it('pedido que a loja cancelou não devolve o Pix ainda aberto', async () => {
-		const p = await pedidoSeparado();
-		await pixDoPedido(p.id, 'ana@exemplo.com');
-		await receberEstoque(envio({ pedidos: [{ pedidoId: p.id, numeroPdv: 31, status: 'CANCELADO', validoAte: null, motivo: 'Desistiu' }] }), 3);
-		await expect(pixDoPedido(p.id, 'ana@exemplo.com')).rejects.toThrow(/não está esperando pagamento/);
-	});
-
 	it('Pix vencendo é cancelado no Mercado Pago antes de gerar outro', async () => {
-		const p = await pedidoSeparado();
-		await pixDoPedido(p.id, 'ana@exemplo.com');
+		const p = await novoPedido();
+		await pagarPedido(p.id, { meio: 'pix' });
 		await sql()`UPDATE mp_pagamento SET expira_em = now() + interval '1 minute'`;
-		expect(await pixDoPedido(p.id, 'ana@exemplo.com')).toMatchObject({ qrCode: 'pix-ORD2' });
+		expect(await pagarPedido(p.id, { meio: 'pix' })).toMatchObject({ pagamento: { qrCode: 'pix-ORD2' } });
 		expect(orders.get('ORD1')?.status).toBe('canceled');
-		const linhas = await sql()`SELECT status FROM mp_pagamento ORDER BY criado_em`;
-		expect(linhas.map((l) => l.status)).toEqual(['EXPIRADO', 'PENDENTE']);
-	});
-
-	it('loja já recebendo na comanda: o pedido volta a esperar pagamento (sem Pix online) e o Pix é devolvido', async () => {
-		const p = await pedidoSeparado();
-		await pixDoPedido(p.id, 'ana@exemplo.com');
-		pagarOrder('ORD1');
-		await avisoOrder('ORD1');
-		expect((await cloudPdv.buscarPedido(p.id, true)).status).toBe('PAGO');
-		const ev = (await listarEventos(0, 50, 3)).find((e) => e.tipo === 'PAGAMENTO_APROVADO')!;
-		const validoAte = new Date(Date.now() + 40 * 3_600_000).toISOString();
-		await confirmarEventos([
-			{ eventoId: ev.id, status: 'RECUSADO', motivo: 'PAGAMENTO_EM_ANDAMENTO_NA_LOJA', pedido: { pedidoId: p.id, numeroPdv: 31, status: 'PAGAMENTO_PENDENTE', validoAte, motivo: null, totalPixCentavos: null } },
-		], 3);
-		const pedido = await cloudPdv.buscarPedido(p.id, true);
-		expect(pedido).toMatchObject({ status: 'PAGAMENTO_PENDENTE', pagavelOnline: false, motivo: 'Pagamento devolvido: a loja já estava recebendo este pedido no balcão' });
-		expect(await estornarPendentes()).toEqual({ estornados: 1, falhas: 0 });
 	});
 
 	it('devolução feita antes mas não gravada (409 do Mercado Pago) conta como devolvida', async () => {
-		const p = await pedidoSeparado();
-		await pixDoPedido(p.id, 'ana@exemplo.com');
+		const p = await novoPedido();
+		await pagarPedido(p.id, { meio: 'pix' });
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
 		orders.get('ORD1')!.status = 'refunded';
@@ -404,7 +486,7 @@ describe('assinatura pelo site', () => {
 		await sql()`UPDATE membro SET status = 'ATIVA', pago_ate = now() + interval '3 days'`;
 		emails.length = 0;
 		expect((await faxinaDasAssinaturas()).lembretes).toBe(1);
-		expect(emails[0].subject).toBe('Pix da sua assinatura Jokenpo');
+		expect(emails[0].subject).toBe('Seu Pix de renovação | Jokenpo');
 		expect(emails[0].text).toContain('/membros/conta?id=');
 		expect((await faxinaDasAssinaturas()).lembretes).toBe(0);
 		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).toBeNull();

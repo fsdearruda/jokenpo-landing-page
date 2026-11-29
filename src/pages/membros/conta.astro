@@ -41,28 +41,28 @@ const situacao = !membro
 	? ''
 	: membro.status === 'CANCELADA'
 		? emDia
-			? `Cancelada. O mês pago vale até ${data(membro.pagoAte!)}.`
-			: 'Cancelada.'
+			? `Cancelada · válida até ${data(membro.pagoAte!)}`
+			: 'Cancelada'
 		: membro.status === 'PENDENTE'
 			? membro.forma === 'CARTAO'
-				? 'Esperando o Mercado Pago aprovar o cartão.'
-				: 'Falta pagar o Pix do primeiro mês.'
+				? 'Aguardando aprovação do cartão'
+				: 'Aguardando pagamento do Pix'
 			: emDia
-				? `Em dia até ${data(membro.pagoAte!)}.`
-				: `Venceu em ${data(membro.pagoAte!)}.`;
+				? `Ativa · válida até ${data(membro.pagoAte!)}`
+				: `Vencida em ${data(membro.pagoAte!)}`;
 ---
 
-<BaseLayout title="Minha assinatura · Jokenpo" description="Ver, pagar ou cancelar a sua assinatura Jokenpo." path="/membros/conta" robots="noindex, nofollow">
+<BaseLayout title="Minha assinatura | Jokenpo" description="Acompanhe, pague ou cancele sua assinatura mensal da Jokenpo." path="/membros/conta" robots="noindex, nofollow">
 	<div class="conta" data-conta={membro ? membro.id : undefined} data-t={membro ? segredo : undefined}>
 		<p class="eyebrow">Assinatura Jokenpo</p>
 		{
 			!membro ? (
 				<>
-					<h1>{falhou ? 'Não deu para abrir agora' : 'Link inválido'}</h1>
+					<h1>{falhou ? 'Não foi possível carregar' : 'Link inválido ou expirado'}</h1>
 					<p class="lead">
 						{falhou
-							? 'Tenta de novo em instantes.'
-							: 'Este link não vale mais (a cada e-mail novo, o link anterior é trocado). Use o do e-mail mais recente ou fale com a gente.'}
+							? 'Atualize a página ou tente novamente.'
+							: 'Cada novo e-mail substitui o link anterior. Use o e-mail mais recente ou fale com a loja.'}
 					</p>
 					<p>
 						<a class="button button-pink" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">
@@ -72,7 +72,7 @@ const situacao = !membro
 				</>
 			) : (
 				<>
-					<h1>Oi, {membro.nome.split(' ')[0]}!</h1>
+					<h1>Olá, {membro.nome.split(' ')[0]}!</h1>
 					<dl class="resumo">
 						<div>
 							<dt>Plano</dt>
@@ -80,13 +80,13 @@ const situacao = !membro
 						</div>
 						{allowance && (
 							<div>
-								<dt>Todo mês</dt>
+								<dt>Benefícios</dt>
 								<dd>{allowance}</dd>
 							</div>
 						)}
 						<div>
 							<dt>Pagamento</dt>
-							<dd>{membro.forma === 'CARTAO' ? 'Cartão de crédito (cobrança automática)' : 'Pix todo mês'}</dd>
+							<dd>{membro.forma === 'CARTAO' ? 'Cartão de crédito (automático)' : 'Pix mensal'}</dd>
 						</div>
 						<div>
 							<dt>Situação</dt>
@@ -94,23 +94,24 @@ const situacao = !membro
 						</div>
 					</dl>
 					<p class="lead">
-						Na loja, é só dizer seu nome ou CPF no balcão: {plano && plano.descontoBp > 0 ? 'inscrições, consumação e desconto saem' : 'inscrições e consumação saem'} do plano. Quanto
-						já usou no mês, o balcão te mostra na hora.
+						{plano && plano.descontoBp > 0
+							? 'No balcão, informe seu nome ou CPF para usar inscrições, consumação e desconto. A equipe mostra o saldo restante do mês.'
+							: 'No balcão, informe seu nome ou CPF para usar suas inscrições e consumação. A equipe mostra o saldo restante do mês.'}
 					</p>
 
 					{membro.mpLink && (
 						<p>
-							<a class="button button-yellow" href={membro.mpLink}>Cadastrar o cartão no Mercado Pago</a>
+							<a class="button button-yellow" href={membro.mpLink}>Concluir cadastro do cartão</a>
 						</p>
 					)}
 
 					{pixLiberado && (
 						<section class="pix" aria-labelledby="pix-titulo">
-							<h2 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar o primeiro mês' : 'Pagar o próximo mês'}</h2>
+							<h2 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pague o primeiro mês' : 'Renove o próximo mês'}</h2>
 							<button type="button" class="button button-yellow" data-role="gerar">Gerar Pix{plano ? ` de ${brl(plano.precoCentavos)}` : ''}</button>
 							<div class="pix-code" data-role="codigo" hidden>
 								<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
-								<label for="pix-copia">Código do Pix <small>(pra colar no app do seu banco, em Pix copia e cola)</small></label>
+								<label for="pix-copia">Código Pix copia e cola</label>
 								<textarea id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
 								<button type="button" class="button button-yellow" data-role="copiar">Copiar código</button>
 								<p class="status" data-role="copiado" role="status" aria-live="polite"></p>
@@ -119,17 +120,19 @@ const situacao = !membro
 						</section>
 					)}
 					{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
-						<p class="nota">O Pix do mês seguinte libera 5 dias antes de vencer, e a gente avisa por e-mail.</p>
+						<p class="nota">O Pix do próximo mês fica disponível 5 dias antes do vencimento e também é enviado por e-mail.</p>
 					)}
 
 					{membro.status !== 'CANCELADA' && (
 						<details class="cancelar">
-							<summary>Cancelar a assinatura</summary>
+							<summary>Cancelar assinatura</summary>
 							<p>
-								Ela para de renovar{membro.forma === 'CARTAO' ? ' e o cartão deixa de ser cobrado' : ''}.
-								{emDia ? ` O mês pago continua valendo até ${data(membro.pagoAte!)}.` : ''}
+								{membro.forma === 'CARTAO'
+									? 'Ao cancelar, sua assinatura não será renovada e o cartão não será mais cobrado.'
+									: 'Ao cancelar, sua assinatura não será renovada no próximo mês.'}
+								{emDia ? ` O mês já pago continua válido até ${data(membro.pagoAte!)}.` : ''}
 							</p>
-							<button type="button" class="button button-pink" data-role="cancelar">Sim, cancelar</button>
+							<button type="button" class="button button-pink" data-role="cancelar">Confirmar cancelamento</button>
 							<p class="status" data-role="cancelar-status" role="status" aria-live="polite"></p>
 						</details>
 					)}
@@ -137,7 +140,7 @@ const situacao = !membro
 			)
 		}
 		<p class="voltar">
-			<a href="/membros"><Icon name="lucide:chevron-left" size={16} weight={3} /> Planos</a>
+			<a href="/membros"><Icon name="lucide:chevron-left" size={16} weight={3} /> Ver planos</a>
 		</p>
 	</div>
 </BaseLayout>

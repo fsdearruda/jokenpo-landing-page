@@ -199,6 +199,7 @@ Consulte [.env.example](.env.example). Nunca versione chaves ou segredos reais n
 | `RESEND_API_KEY`, `RESEND_EMAIL_DOMAIN` | E-mail de alerta para contato@jokenpo.cards e e-mails aos membros (integração Resend da Vercel; domínio verificado no DNS) | Sim, para os alertas e a assinatura |
 | `MP_ACCESS_TOKEN` | Access Token de produção do Mercado Pago (mesma conta da maquininha do PDV): Pix dos pedidos e assinaturas | Para o pagamento online (sem ele, pedido é pago no WhatsApp e assinatura só no balcão) |
 | `MP_API_URL` | Local testing only: points the Mercado Pago client at a fake server on `http://localhost` (ignored in production and for any other host) | No |
+| `MP_PUBLIC_KEY` | Public Key da mesma aplicação do Mercado Pago: carrega o formulário de pagamento (Payment Brick) do checkout | Para o checkout |
 | `MP_WEBHOOK_SECRET` | Assinatura secreta dos avisos do Mercado Pago (Webhooks); com ela, aviso sem assinatura válida é recusado | Recomendado |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob das fotos de produto enviadas pelo PDV | Sim (criada pela integração) |
 | `DATABASE_URL_UNPOOLED` | Conexão direta do Neon, usada só pelas migrações (`scripts/db-migrate.mjs`) | Não (criada pela integração; sem ela usa `DATABASE_URL`) |

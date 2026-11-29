@@ -40,6 +40,8 @@ export default defineConfig({
 			MP_ACCESS_TOKEN: envField.string({ context: 'server', access: 'secret', optional: true }),
 			// Assinatura secreta dos avisos (Suas integrações → Webhooks). Com ela, aviso sem assinatura válida é recusado.
 			MP_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true }),
+			// Public key of the same Mercado Pago account: loads the Payment Brick (card, Pix, balance) on /loja/finalizar.
+			MP_PUBLIC_KEY: envField.string({ context: 'server', access: 'public', optional: true }),
 			// false = pedido só pelo WhatsApp (o catálogo continua). Lido no build: mudar exige novo deploy.
 			PEDIDOS_NO_SITE: envField.boolean({ context: 'server', access: 'public', default: true }),
 		},

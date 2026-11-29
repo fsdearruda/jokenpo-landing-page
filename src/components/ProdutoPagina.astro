@@ -159,6 +159,8 @@ const jsonLd = [
 						class="btn-sacola"
 						data-role="adicionar"
 						data-id={v.id}
+						data-title={v.title}
+						data-price={v.priceCents}
 						data-max={Math.min(v.stock, MAX_QUANTIDADE_POR_ITEM)}
 						disabled={level === 'out'}
 					>
@@ -198,7 +200,7 @@ const jsonLd = [
 	const botao = document.querySelector<HTMLButtonElement>('[data-role="adicionar"]');
 	const aviso = document.querySelector<HTMLElement>('[data-role="aviso"]');
 	botao?.addEventListener('click', () => {
-		const resultado = adicionarNaSacola(botao.dataset.id!, Number(botao.dataset.max ?? 0));
+		const resultado = adicionarNaSacola(botao.dataset.id!, Number(botao.dataset.max ?? 0), { title: botao.dataset.title, price: Number(botao.dataset.price) || undefined });
 		if (resultado === 'no-maximo') {
 			if (aviso) aviso.textContent = 'Você já tem o máximo disponível na sacola.';
 			return;

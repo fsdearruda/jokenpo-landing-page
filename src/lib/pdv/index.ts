@@ -39,7 +39,7 @@ export const handle = async (operation: (pdv: PdvClient) => Promise<unknown>) =>
 		}
 		if (error instanceof ErroMercadoPago) {
 			console.error('[mercadopago]', error.message);
-			return json({ erro: { codigo: 'MERCADO_PAGO', mensagem: 'O Mercado Pago não respondeu agora. Tenta de novo em instantes ou combina pelo WhatsApp.' } }, 502);
+			return json({ erro: { codigo: 'MERCADO_PAGO', mensagem: 'Não foi possível processar o pagamento. Tente novamente.' } }, 502);
 		}
 		console.error('[pdv] erro inesperado', error instanceof Error ? error.message : error);
 		return json({ erro: { codigo: 'ERRO_INTERNO', mensagem: 'Não deu para falar com o PDV agora.' } }, 500);

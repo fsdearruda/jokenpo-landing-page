@@ -1,7 +1,7 @@
 /**
  * Fake store PC for the local sandbox: sends a small catalog with the 3 plans, then keeps applying the site's
- * events through the signed /api/pdv-sync/* routes, like the real PDV. Orders are confirmed ("separated")
- * automatically, so the Pix button shows up a few seconds after ordering.
+ * events through the signed /api/pdv-sync/* routes, like the real PDV. Paid orders arrive as PEDIDO_CRIADO plus
+ * PAGAMENTO_APROVADO and are closed automatically.
  */
 import { createHmac } from 'node:crypto';
 
@@ -65,7 +65,8 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 			if (event.tipo === 'PEDIDO_CRIADO') {
 				const number = ++state.number;
 				const pixTotal = event.payload.itens.reduce((sum, item) => sum + pixPrice(priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
-				state.orders[event.pedidoId] = { number, pixTotal };
+				const fullTotal = event.payload.itens.reduce((sum, item) => sum + (priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
+				state.orders[event.pedidoId] = { number, pixTotal, fullTotal };
 				results.push({
 					eventoId: event.id,
 					status: 'APLICADO',
@@ -74,13 +75,14 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 				log(`order #${event.payload.numero} separated, Pix total ${pixTotal} cents`);
 			} else if (event.tipo === 'PAGAMENTO_APROVADO') {
 				const order = state.orders[event.pedidoId];
-				const ok = order && event.payload.valorCentavos >= order.pixTotal;
+				// Pix pays the Pix total; card and Mercado Pago balance pay the full price
+				const ok = order && event.payload.valorCentavos >= (event.payload.metodo === 'PIX' ? order.pixTotal : order.fullTotal);
 				results.push(
 					ok
 						? { eventoId: event.id, status: 'APLICADO', pedido: { pedidoId: event.pedidoId, numeroPdv: order.number, status: 'PAGO', validoAte: null, motivo: null, totalPixCentavos: null } }
 						: { eventoId: event.id, status: 'RECUSADO', motivo: 'VALOR_DIVERGENTE' },
 				);
-				log(`payment of ${event.payload.valorCentavos} cents: ${ok ? 'sale closed' : 'refused'}`);
+				log(`payment of ${event.payload.valorCentavos} cents (${event.payload.metodo}): ${ok ? 'sale closed' : 'refused'}`);
 			} else {
 				results.push({ eventoId: event.id, status: 'APLICADO' });
 				log(`event ${event.tipo} applied`);

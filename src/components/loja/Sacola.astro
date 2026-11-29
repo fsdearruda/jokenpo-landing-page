@@ -1,24 +1,20 @@
 ---
 import Icon from '../Icon.astro';
-import { site as siteData } from '../../lib/content';
 
-/** Sacola da /loja (coluna no desktop, gaveta no celular). O comportamento fica em `scripts/loja.ts`. */
+/**
+ * Bag drawer of /loja (bottom sheet on phones, side panel on larger screens). Behaviour in `scripts/loja.ts`.
+ * With online checkout it links to /loja/finalizar; with the store offline it builds the WhatsApp message.
+ */
 interface Props {
-	/** Pedido criado no site; senão a sacola monta a mensagem do WhatsApp. */
-	orderApi: boolean;
+	/** Online checkout available; otherwise the order goes by WhatsApp. */
+	checkout: boolean;
 	whatsappNumber: string;
-	/** Com desconto no Pix, a sacola mostra também o total no cartão. */
+	/** With a Pix discount, the bag also shows the card total. */
 	feeOn: boolean;
 	cartHint: string;
 }
 
-const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
-const { location } = siteData;
-// "Seg — sáb, 14h às 22h" for the pickup note (closed days left out)
-const openHours = siteData.hours
-	.filter((h) => !h.closed)
-	.map((h) => `${h.day.charAt(0)}${h.day.slice(1).toLowerCase()}, ${h.open}`)
-	.join(' · ');
+const { checkout, whatsappNumber, feeOn, cartHint } = Astro.props;
 ---
 
 <aside class="cart" id="sacola" aria-labelledby="cart-heading">
@@ -31,65 +27,8 @@ const openHours = siteData.hours
 		</div>
 
 		<div class="cart-scroll">
-			{
-				orderApi && (
-					<section class="order-status" data-role="order-status" aria-labelledby="order-title" hidden>
-						<p class="order-kicker">Seu pedido</p>
-						<h3 class="order-title" id="order-title" tabindex="-1">Pedido #<span data-role="order-number"></span></h3>
-						<p class="order-state" data-role="order-state" data-state="AGUARDANDO_CONFIRMACAO" role="status"></p>
-						<ul class="order-items" data-role="order-items" role="list"></ul>
-						<div class="order-pickup" data-role="order-pickup" hidden>
-							<p class="order-pickup-title">Retirada na loja</p>
-							<p>
-								{location.venue}<br />
-								{location.street}, {location.neighborhood}<br />
-								{openHours}
-							</p>
-							<a href={location.mapsUrl} target="_blank" rel="noopener noreferrer">
-								Ver no mapa<span class="sr-only"> (abre em nova aba)</span>
-							</a>
-						</div>
-						<div class="order-pix" data-role="order-pix" hidden>
-							<form class="pix-form" data-role="pix-form" novalidate>
-								<p class="pix-lead">Pague agora no Pix: <strong class="pix-total" data-role="pix-total"></strong></p>
-								<p class="pix-note">
-									O Pix é gerado pelo Mercado Pago, a mesma empresa da maquininha de cartão da loja.
-								</p>
-								<div class="field">
-									<label for="pix-email">Seu e-mail</label>
-									<input id="pix-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="pix-email-help" />
-									<small class="field-help" id="pix-email-help">O Mercado Pago pede um e-mail pra mandar o comprovante. A loja não usa pra mais nada.</small>
-								</div>
-								<p class="order-error" id="pix-error" data-role="pix-error" role="alert" hidden></p>
-								<button type="submit" class="button button-yellow cart-cta" data-role="pix-submit">Gerar Pix</button>
-							</form>
-							<div class="pix-code" data-role="pix-code" hidden>
-								<img class="pix-qr" data-role="pix-qr" width="200" height="200" alt="QR code do Pix deste pedido" />
-								<label class="pix-copy-label" for="pix-copia">Código do Pix <small>(pra colar no app do seu banco, em Pix copia e cola)</small></label>
-								<textarea class="pix-copy-input" id="pix-copia" data-role="pix-copia" rows="3" readonly spellcheck="false"></textarea>
-								<button type="button" class="button button-yellow cart-cta" data-role="pix-copy">Copiar código</button>
-								<p class="pix-status" data-role="pix-status" role="status" aria-live="polite"></p>
-							</div>
-						</div>
-						<a
-							class="button button-pink cart-cta"
-							data-role="order-whatsapp"
-							data-umami-event="whatsapp" data-umami-event-local="pedido"
-							href={`https://wa.me/${whatsappNumber}`}
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							<Icon name="simple-icons:whatsapp" class="whatsapp-icon" size={20} />
-							<span data-role="order-whatsapp-label">Combinar o pagamento</span>
-							<span class="sr-only">(abre o WhatsApp em nova aba)</span>
-						</a>
-						<button type="button" class="cart-clear" data-role="order-dismiss">Fechar e fazer outro pedido</button>
-					</section>
-				)
-			}
 			<div class="cart-empty" data-role="cart-empty">
-				<p class="cart-empty-title">Tá vazia por enquanto</p>
-				<p>Toque em <strong>Adicionar</strong> num produto e ele aparece aqui.</p>
+				<p class="cart-empty-title">Sua sacola está vazia.</p>
 			</div>
 			<ul class="cart-list" data-role="cart-list" role="list"></ul>
 			<template data-role="line-template">
@@ -116,29 +55,11 @@ const openHours = siteData.hours
 			</p>
 			{feeOn && <p class="cart-pix" data-role="cart-card"></p>}
 			{
-				orderApi ? (
-					<form class="order-form" data-role="order-form" novalidate>
-						<div class="field">
-							<label for="order-name">Seu nome</label>
-							<input id="order-name" name="nome" type="text" autocomplete="name" maxlength="80" required />
-						</div>
-						<div class="field">
-							<label for="order-phone">Telefone ou WhatsApp com DDD</label>
-							<input
-								id="order-phone"
-								name="telefone"
-								type="tel"
-								inputmode="tel"
-								autocomplete="tel-national"
-								placeholder="(84) 9 0000-0000"
-								maxlength="16"
-								required
-							/>
-						</div>
-						<p class="order-error" data-role="order-error" role="alert" hidden></p>
-						<button type="submit" class="button button-pink cart-cta" data-role="order-submit">Fazer pedido</button>
+				checkout ? (
+					<>
+						<a class="button button-pink cart-cta" href="/loja/finalizar" data-role="checkout-link">Finalizar compra</a>
 						<p class="cart-hint">{cartHint}</p>
-					</form>
+					</>
 				) : (
 					<>
 						<a
@@ -170,26 +91,36 @@ const openHours = siteData.hours
 </aside>
 
 <style>
+	/* Drawer: bottom sheet on phones, panel on the right from 768px */
 	.cart {
-		grid-area: cart;
+		position: fixed;
+		inset: auto 0 0;
+		z-index: 30;
+		max-inline-size: 34rem;
+		margin-inline: auto;
+		visibility: hidden;
+		transform: translateY(105%);
+		transition:
+			transform var(--duration-slow) var(--ease-out),
+			visibility 0s linear var(--duration-slow);
 	}
 
-	/* Sacola: coluna fixa à direita no desktop */
-	.cart {
-		position: sticky;
-		top: 5.5rem;
-		z-index: 6;
+	.cart.is-open {
+		visibility: visible;
+		transform: none;
+		transition: transform var(--duration-slow) var(--ease-out);
 	}
 
 	.cart-panel {
 		display: flex;
 		flex-direction: column;
-		max-block-size: calc(100dvh - 7rem);
+		max-block-size: 88dvh;
 		border: 2px solid var(--ink);
-		border-radius: 22px;
+		border-bottom: 0;
+		border-radius: 22px 22px 0 0;
 		background: var(--surface-warm);
 		color: var(--ink);
-		box-shadow: 7px 7px 0 var(--pink);
+		box-shadow: 0 -6px 0 var(--pink);
 		overflow: hidden;
 	}
 
@@ -225,7 +156,7 @@ const openHours = siteData.hours
 	}
 
 	.cart-close {
-		display: none;
+		display: grid;
 		place-items: center;
 		inline-size: 2.75rem;
 		block-size: 2.75rem;
@@ -411,279 +342,30 @@ const openHours = siteData.hours
 		cursor: pointer;
 	}
 
-	/* Pedido pelo site */
-	.order-form {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0.75rem;
-		min-inline-size: 0;
+	.cart-foot {
+		padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
 	}
 
-	.field {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0.25rem;
-	}
-
-	.field label {
-		font-size: 0.8125rem;
-		font-weight: 700;
-	}
-
-	.field input {
-		inline-size: 100%;
-		min-inline-size: 0;
-		min-block-size: 2.75rem;
-		padding: 0.5rem 0.75rem;
-		border: 2px solid var(--ink);
-		border-radius: 10px;
-		background: var(--white);
-		color: var(--ink);
-		font: 500 1rem/1.3 var(--font-body);
-	}
-
-	.field input:focus-visible {
-		outline: 3px solid var(--cyan);
-		outline-offset: 2px;
-	}
-
-	.field input[aria-invalid] {
-		border-color: var(--pink);
-	}
-
-	.order-error {
-		margin: 0;
-		padding: 0.625rem 0.75rem;
-		border-left: 4px solid var(--pink);
-		border-radius: 8px;
-		background: color-mix(in srgb, var(--pink) 12%, var(--white));
-		font-size: 0.8125rem;
-		font-weight: 600;
-		line-height: 1.45;
-	}
-
-	.order-status {
-		display: grid;
-		gap: 0.625rem;
-		margin-block-end: 1rem;
-		padding: 1rem;
-		border: 2px solid var(--ink);
-		border-radius: 14px;
-		background: var(--white);
-		box-shadow: 4px 4px 0 var(--ink);
-	}
-
-	.order-kicker {
-		margin: 0;
-		color: var(--ink-muted);
-		font-size: 0.6875rem;
-		font-weight: 700;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-	}
-
-	.order-title {
-		margin: 0;
-		font-family: var(--font-display);
-		font-size: 1.5rem;
-		font-weight: 400;
-	}
-
-	.order-title:focus-visible {
-		outline: 3px solid var(--cyan);
-		outline-offset: 4px;
-	}
-
-	.order-state {
-		margin: 0;
-		padding: 0.625rem 0.75rem;
-		border-radius: 10px;
-		background: color-mix(in srgb, var(--cyan) 16%, var(--white));
-		font-size: 0.875rem;
-		font-weight: 600;
-		line-height: 1.45;
-	}
-
-	.order-state[data-state='PAGAMENTO_PENDENTE'] {
-		background: color-mix(in srgb, var(--yellow) 30%, var(--white));
-	}
-
-	.order-state[data-state='RECUSADO'],
-	.order-state[data-state='CANCELADO'],
-	.order-state[data-state='EXPIRADO'] {
-		background: color-mix(in srgb, var(--pink) 14%, var(--white));
-	}
-
-	.order-items {
-		display: grid;
-		gap: 0.125rem;
-		margin: 0;
-		padding: 0;
-		font-size: 0.8125rem;
-		list-style: none;
-	}
-
-	.order-items .order-total {
-		margin-block-start: 0.25rem;
-		font-weight: 700;
-	}
-
-	/* Pix pelo site (Mercado Pago): aparece com o pedido separado pela loja */
-	.order-pix,
-	.pix-form,
-	.pix-code {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0.625rem;
-		min-inline-size: 0;
-	}
-
-	.pix-lead {
-		margin: 0;
-		font-size: 0.875rem;
-		font-weight: 600;
-	}
-
-	.pix-total {
-		font-variant-numeric: tabular-nums;
-	}
-
-	.field label small {
-		font-weight: 400;
-	}
-
-	.pix-qr {
-		justify-self: center;
-		inline-size: min(200px, 100%);
-		block-size: auto;
-		aspect-ratio: 1;
-		border: 2px solid var(--ink);
-		border-radius: 10px;
-		background: var(--white);
-		image-rendering: pixelated;
-	}
-
-	.pix-copy-label {
-		font-size: 0.8125rem;
-		font-weight: 700;
-	}
-
-	.pix-copy-input {
-		inline-size: 100%;
-		min-inline-size: 0;
-		min-block-size: 44px;
-		padding: 0.5rem 0.75rem;
-		border: 2px solid var(--ink);
-		border-radius: 10px;
-		background: var(--white);
-		color: var(--ink);
-		font: inherit;
-		font-size: 0.875rem;
-		line-height: 1.35;
-		overflow-wrap: anywhere;
-		resize: none;
-	}
-
-	.pix-note,
-	.field-help {
-		margin: 0;
-		font-size: 0.8125rem;
-		line-height: 1.45;
-	}
-
-	.field-help {
-		display: block;
-		margin-block-start: 0.25rem;
-	}
-
-	.order-pickup {
-		display: grid;
-		gap: 0.25rem;
-		padding: 0.75rem;
-		border: 2px solid var(--ink);
-		border-radius: 10px;
-		font-size: 0.8125rem;
-		line-height: 1.45;
-	}
-
-	.order-pickup[hidden] {
-		display: none;
-	}
-
-	.order-pickup p {
-		margin: 0;
-	}
-
-	.order-pickup-title {
-		font-weight: 700;
-	}
-
-	.order-pickup a {
-		justify-self: start;
-		min-block-size: 44px;
-		display: inline-flex;
-		align-items: center;
-		color: inherit;
-		font-weight: 700;
-	}
-
-	.pix-copy-input:focus-visible {
-		outline: 3px solid var(--ink);
-		outline-offset: 2px;
-	}
-
-	.pix-status {
-		margin: 0;
-		font-size: 0.8125rem;
-		font-weight: 600;
-		line-height: 1.45;
-	}
-
-	.order-pix[hidden],
-	.pix-form[hidden],
-	.pix-code[hidden] {
-		display: none;
-	}
-
-	.order-status[hidden],
-	.order-error[hidden],
-	.order-status .cart-cta[hidden] {
-		display: none;
-	}
-
-	@media (max-width: 1023px) {
+	@media (min-width: 768px) {
 		.cart {
-				position: fixed;
-				inset: auto 0 0;
-				z-index: 30;
-				max-inline-size: 34rem;
-				margin-inline: auto;
-				visibility: hidden;
-				transform: translateY(105%);
-				transition:
-					transform var(--duration-slow) var(--ease-out),
-					visibility 0s linear var(--duration-slow);
-		}
-
-		.cart.is-open {
-				visibility: visible;
-				transform: translateY(0);
-				transition: transform var(--duration-slow) var(--ease-out);
+			inset: 0 0 0 auto;
+			inline-size: min(26rem, 100vw);
+			max-inline-size: none;
+			margin: 0;
+			transform: translateX(105%);
 		}
 
 		.cart-panel {
-				max-block-size: 88dvh;
-				border-bottom: 0;
-				border-radius: 22px 22px 0 0;
-				box-shadow: 0 -6px 0 var(--pink);
+			block-size: 100dvh;
+			max-block-size: none;
+			border-block: 0;
+			border-right: 0;
+			border-radius: 22px 0 0 22px;
+			box-shadow: -6px 0 0 var(--pink);
 		}
 
-		.cart-close {
-				display: grid;
-		}
-
-		.cart-foot {
-				padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+		.cart-scroll {
+			flex: 1;
 		}
 	}
 

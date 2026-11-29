@@ -7,6 +7,9 @@ import { GET as buscarPedido } from './pdv/pedidos/[id]/index';
 import { GET as manutencao } from './pdv-sync/manutencao';
 import { GET as saude } from './pdv-sync/saude';
 
+// checkout needs Mercado Pago configured (no call is made here: only orders are created)
+process.env.MP_ACCESS_TOKEN = 'APP_USR-0000000000000000-teste';
+
 // As rotas recebem um contexto do Astro; nos testes só importam request, params e clientAddress
 type Ctx = Parameters<typeof criarPedido>[0];
 const ctx = (request: Request, extra: Record<string, unknown> = {}) => ({ request, clientAddress: '10.1.1.1', params: {}, ...extra }) as unknown as Ctx;
@@ -27,7 +30,7 @@ beforeEach(async () => {
 		geradoEm: new Date().toISOString(),
 		pedidos: [],
 		itens: [{ produtoId: 'p1', sku: null, nome: 'Shield', categoria: null, grupo: null, precoCentavos: 2500, disponivel: 3, noCatalogo: true, atualizadoEm: new Date().toISOString() }],
-	});
+	}, 3);
 });
 
 afterAll(async () => {
@@ -36,14 +39,14 @@ afterAll(async () => {
 
 describe('POST /api/pdv/pedidos', () => {
 	it('cria o pedido e o cliente consegue acompanhar', async () => {
-		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '(84) 9 9999-0000' })));
+		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '(84) 9 9999-0000', emailContato: 'ana@exemplo.com' })));
 		expect(r.status).toBe(200);
 		expect(r.headers.get('cache-control')).toBe('no-store');
 		const pedido = await r.json();
-		expect(pedido).toMatchObject({ status: 'AGUARDANDO_CONFIRMACAO', totalCentavos: 2500, telefoneContato: expect.stringMatching(/0000$/) });
+		expect(pedido).toMatchObject({ status: 'AGUARDANDO_PAGAMENTO', totalCentavos: 2500, telefoneContato: expect.stringMatching(/0000$/) });
 
 		const lido = await buscarPedido(ctx(new Request(`http://localhost/api/pdv/pedidos/${pedido.id}`), { params: { id: pedido.id } }));
-		expect((await lido.json()).id).toBe(pedido.id);
+		expect(await lido.json()).toMatchObject({ id: pedido.id, pagamento: null });
 	});
 
 	it('recusa formato errado, JSON quebrado e contato inválido', async () => {
@@ -55,14 +58,14 @@ describe('POST /api/pdv/pedidos', () => {
 	});
 
 	it('responde 409 com o disponível quando falta estoque', async () => {
-		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 4 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000' })));
+		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 4 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000', emailContato: 'ana@exemplo.com' })));
 		expect(r.status).toBe(409);
 		expect((await r.json()).erro).toMatchObject({ codigo: 'ESTOQUE_INSUFICIENTE', detalhes: [{ produtoId: 'p1', disponivel: 3 }] });
 	});
 
 	it('recusa pedido com a loja desligada no CMS', async () => {
 		site.shop.enabled = false;
-		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000' })));
+		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000', emailContato: 'ana@exemplo.com' })));
 		expect(r.status).toBe(503);
 		expect((await r.json()).erro.codigo).toBe('LOJA_OFFLINE');
 	});

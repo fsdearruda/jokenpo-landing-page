@@ -25,7 +25,7 @@ export const GET: APIRoute = () => {
 		`- [Tabela de Passes e Jogos](${siteUrl}/#jogar): Tabela de preços do Passe da Tarde, Dia do Boardgame, Passe de Sábado e Pegue e Jogue por hora.`,
 		...(shop.enabled
 			? [
-					`- [Loja](${siteUrl}/loja): Shields, deck boxes, triple packs e outros produtos com preço e estoque do sistema da loja. O cliente faz o pedido no site, a loja confirma o estoque e o pagamento é no Pix pelo próprio site (Mercado Pago) ou combinado pelo WhatsApp, com retirada no balcão.`,
+					`- [Loja](${siteUrl}/loja): Shields, deck boxes, triple packs e outros produtos com preço e estoque do sistema da loja. O cliente compra no site e paga com Pix, cartão de crédito ou débito, ou saldo do Mercado Pago, com retirada no balcão. Com o sistema da loja fora do ar, o pedido vai pelo WhatsApp.`,
 				]
 			: []),
 		`- [Assinatura](${siteUrl}/membros): Planos mensais com inscrições nos torneios semanais, consumação na loja e desconto nas compras no plano mais completo. Pagamento no cartão (recorrente), Pix todo mês ou no balcão.`,

@@ -38,7 +38,7 @@ if (root) {
 			qr.hidden = !pix.qrCodeBase64;
 			if (pix.qrCodeBase64) qr.src = `data:image/png;base64,${pix.qrCodeBase64}`;
 			$<HTMLTextAreaElement>('[data-role="copia"]')!.value = pix.qrCode;
-			status.textContent = `Aguardando o pagamento de ${brl(pix.valorCentavos)}. O código vale até ${time(pix.expiraEm)}; esta página atualiza sozinha.`;
+			status.textContent = `Pague ${brl(pix.valorCentavos)} até ${time(pix.expiraEm)}. Esta página atualiza sozinha após a confirmação.`;
 			return;
 		}
 		if (!watching) return;
@@ -46,10 +46,10 @@ if (root) {
 		shownCode = null;
 		code.hidden = true;
 		if (pix.status === 'APROVADO') {
-			status.textContent = 'Pagamento recebido! Seu mês já vale na loja.';
+			status.textContent = 'Pagamento confirmado. Seu mês já está ativo.';
 			window.setTimeout(() => location.reload(), 2500);
 		} else if (pix.status === 'EXPIRADO') {
-			status.textContent = 'O código venceu. Gere outro para pagar.';
+			status.textContent = 'O código Pix expirou. Gere um novo código abaixo.';
 		}
 	};
 
@@ -70,12 +70,12 @@ if (root) {
 		window.clearTimeout(timer);
 		generate.disabled = true;
 		const label = generate.textContent;
-		generate.textContent = 'Gerando o Pix…';
+		generate.textContent = 'Gerando Pix...';
 		try {
 			const response = await post('/api/membros/pix');
 			const data = await readJson<Pix & { erro?: { mensagem?: string } }>(response);
 			if (!response.ok || !data) {
-				if (status) status.textContent = data?.erro?.mensagem ?? 'Não deu pra gerar o Pix agora. Tenta de novo em instantes.';
+				if (status) status.textContent = data?.erro?.mensagem ?? 'Não foi possível gerar o Pix. Tente novamente.';
 				generate.focus();
 				return;
 			}
@@ -84,7 +84,7 @@ if (root) {
 			$<HTMLButtonElement>('[data-role="copiar"]')?.focus();
 			if (watching) timer = window.setTimeout(poll, 5_000);
 		} catch {
-			if (status) status.textContent = 'Sem conexão. Confere sua internet e tenta de novo.';
+			if (status) status.textContent = 'Sem conexão com a internet. Verifique sua rede.';
 			generate.focus();
 		} finally {
 			generate.disabled = false;
@@ -99,14 +99,14 @@ if (root) {
 		const copied = $('[data-role="copiado"]');
 		try {
 			await navigator.clipboard.writeText(field.value);
-			button.textContent = 'Copiado!';
+			button.textContent = 'Código copiado';
 			window.clearTimeout(copiedTimer);
 			copiedTimer = window.setTimeout(() => (button.textContent = 'Copiar código'), 2_500);
-			if (copied) copied.textContent = 'Código copiado. Cola no app do seu banco, na opção Pix copia e cola.';
+			if (copied) copied.textContent = 'Código copiado';
 		} catch {
 			field.focus();
 			field.select();
-			if (copied) copied.textContent = 'Selecionei o código: copie e cole no app do banco.';
+			if (copied) copied.textContent = '';
 		}
 	});
 
@@ -114,23 +114,23 @@ if (root) {
 	cancel?.addEventListener('click', async () => {
 		const notice = $('[data-role="cancelar-status"]')!;
 		cancel.disabled = true;
-		cancel.textContent = 'Cancelando…';
+		cancel.textContent = 'Cancelando...';
 		try {
 			const response = await post('/api/membros/cancelar');
 			const data = await readJson<{ erro?: { mensagem?: string } }>(response);
 			if (!response.ok) {
-				notice.textContent = data?.erro?.mensagem ?? 'Não deu pra cancelar agora. Tenta de novo em instantes.';
+				notice.textContent = data?.erro?.mensagem ?? 'Não foi possível cancelar agora. Tente novamente.';
 				cancel.focus();
 				return;
 			}
-			notice.textContent = 'Assinatura cancelada. Mandamos a confirmação por e-mail.';
+			notice.textContent = 'Assinatura cancelada. Enviamos a confirmação por e-mail.';
 			window.setTimeout(() => location.reload(), 2000);
 		} catch {
-			notice.textContent = 'Sem conexão. Confere sua internet e tenta de novo.';
+			notice.textContent = 'Sem conexão com a internet. Verifique sua rede.';
 			cancel.focus();
 		} finally {
 			cancel.disabled = false;
-			cancel.textContent = 'Sim, cancelar';
+			cancel.textContent = 'Confirmar cancelamento';
 		}
 	});
 

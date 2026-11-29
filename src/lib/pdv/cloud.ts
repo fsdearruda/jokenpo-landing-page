@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import { sql } from '../db';
-import { calcularDemanda, disponivelNoSite, expirouSemConfirmacao, lojaOffline, podeMudarStatus, promocaoVigente } from './estoque';
+import { pixPrice } from '../catalog';
+import { calcularDemanda, disponivelNoSite, expirouSemConfirmacao, expirouSemPagamento, lojaOffline, podeMudarStatus, promocaoVigente } from './estoque';
 import { apagarFotos } from './fotos';
 import type { CartaFoto, ComponenteKit, EnvioEstoque, PromocaoFoto, RespostaEstoque, ResultadoEvento, StatusPedidoSite } from './sync';
 import {
 	MAX_ABERTOS_POR_IP,
 	MAX_ABERTOS_POR_TELEFONE,
 	MAX_QUANTIDADE_POR_ITEM,
+	MINUTOS_PARA_PAGAR,
 	PRAZO_CONFIRMACAO_HORAS,
 	PdvError,
 	mascararNome,
@@ -42,6 +44,7 @@ type LinhaPedido = {
 	total_centavos: number;
 	nome_contato: string;
 	telefone_contato: string;
+	email_contato: string | null;
 	valido_ate: Date | null;
 	motivo: string | null;
 	criado_em: Date;
@@ -78,9 +81,10 @@ async function demandaPendente(tx: Tx) {
 	const [pedidos, kits] = await Promise.all([
 		tx<{ itens: { produtoId: string; quantidade: number }[] }[]>`
 			SELECT itens FROM pdv_pedido
-			WHERE status NOT IN ('RECUSADO', 'CANCELADO', 'EXPIRADO')
-				AND NOT (status = 'AGUARDANDO_CONFIRMACAO' AND criado_em < now() - make_interval(hours => ${PRAZO_CONFIRMACAO_HORAS}))
-				AND evento_id > (SELECT eventos_aplicados_ate FROM pdv_sync WHERE id = 1)`,
+			WHERE (status = 'AGUARDANDO_PAGAMENTO' AND criado_em > now() - make_interval(mins => ${MINUTOS_PARA_PAGAR}))
+				OR (status NOT IN ('AGUARDANDO_PAGAMENTO', 'RECUSADO', 'CANCELADO', 'EXPIRADO')
+					AND NOT (status = 'AGUARDANDO_CONFIRMACAO' AND criado_em < now() - make_interval(hours => ${PRAZO_CONFIRMACAO_HORAS}))
+					AND evento_id > (SELECT eventos_aplicados_ate FROM pdv_sync WHERE id = 1))`,
 		tx<{ produto_id: string; componentes: ComponenteKit[] }[]>`SELECT produto_id, componentes FROM pdv_produto WHERE componentes IS NOT NULL`,
 	]);
 	return calcularDemanda(pedidos, new Map(kits.map((k) => [k.produto_id, k.componentes])));
@@ -96,7 +100,12 @@ async function expirarNaoConfirmados(tx: Tx) {
 	await tx`
 		UPDATE pdv_pedido SET status = 'EXPIRADO', motivo = 'A loja não confirmou a tempo', atualizado_em = now()
 		WHERE status = 'AGUARDANDO_CONFIRMACAO' AND criado_em < now() - make_interval(hours => ${PRAZO_CONFIRMACAO_HORAS})`;
+	// checkout orders not paid in time stop holding units (a late approval still goes to the store, see pagamentos.ts)
+	await tx`
+		UPDATE pdv_pedido SET status = 'EXPIRADO', motivo = ${MOTIVO_NAO_PAGO}, atualizado_em = now()
+		WHERE status = 'AGUARDANDO_PAGAMENTO' AND criado_em < now() - make_interval(mins => ${MINUTOS_PARA_PAGAR})`;
 }
+export const MOTIVO_NAO_PAGO = 'Pagamento não concluído a tempo';
 
 const COLUNAS_CATALOGO =
 	'produto_id, sku, nome, categoria, grupo, preco_centavos, disponivel, componentes, promocao, nome_site, descricao, slug, destaque, fotos, ordem_grupo, carta';
@@ -131,7 +140,9 @@ export function pagavelOnline(p: Pick<LinhaPedido, 'status' | 'total_pix_centavo
 }
 
 const publico = (p: LinhaPedido, aceitaPagamentoOnline = false): PedidoPublico => {
-	const vencido = expirouSemConfirmacao(p.status, p.criado_em, PRAZO_CONFIRMACAO_HORAS);
+	const naoConfirmado = expirouSemConfirmacao(p.status, p.criado_em, PRAZO_CONFIRMACAO_HORAS);
+	const naoPago = expirouSemPagamento(p.status, p.criado_em, MINUTOS_PARA_PAGAR);
+	const vencido = naoConfirmado || naoPago;
 	return {
 	id: p.id,
 	numero: p.numero,
@@ -141,11 +152,12 @@ const publico = (p: LinhaPedido, aceitaPagamentoOnline = false): PedidoPublico =
 	nomeContato: mascararNome(p.nome_contato),
 	telefoneContato: mascararTelefone(p.telefone_contato),
 	validoAte: p.valido_ate?.toISOString() ?? null,
-	motivo: vencido ? 'A loja não confirmou a tempo' : p.motivo,
+	motivo: naoPago ? MOTIVO_NAO_PAGO : naoConfirmado ? 'A loja não confirmou a tempo' : p.motivo,
 	criadoEm: p.criado_em.toISOString(),
 	descontoPixBp: p.desconto_pix_bp,
 	totalPixCentavos: p.total_pix_centavos,
 	pagavelOnline: !vencido && pagavelOnline(p, aceitaPagamentoOnline),
+	pagarAte: p.status === 'AGUARDANDO_PAGAMENTO' ? new Date(p.criado_em.getTime() + MINUTOS_PARA_PAGAR * 60_000).toISOString() : null,
 	};
 };
 
@@ -172,17 +184,25 @@ class CloudPdv implements PdvClient {
 		return (await this.listarCatalogo()).map(({ produtoId, disponivel, precoCentavos }) => ({ produtoId, disponivel, precoCentavos }));
 	}
 
+	/**
+	 * Checkout: creates the order waiting for payment (no event for the store PC yet; it goes with the approved
+	 * payment, see pagamentos.ts `aprovar`). The units are held on the site for MINUTOS_PARA_PAGAR.
+	 */
 	async criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string }): Promise<PedidoPublico> {
-		const { nome, telefone, quantidades } = validarPedido(input);
+		const { nome, telefone, email, quantidades } = validarPedido(input);
 		const ids = [...quantidades.keys()];
 		const ipHash = origem?.ipHash ?? null;
 		return sql().begin(async (tx) => {
 			// Uma linha só trava todas as criações de pedido e os envios do PDV: sem corrida pela última unidade
-			const [sync] = await tx<{ ultimo_contato_em: Date | null; ultimo_estoque_em: Date | null; desconto_pix_bp: number | null }[]>`
-				SELECT ultimo_contato_em, ultimo_estoque_em, desconto_pix_bp FROM pdv_sync WHERE id = 1 FOR UPDATE`;
+			const [sync] = await tx<{ ultimo_contato_em: Date | null; ultimo_estoque_em: Date | null; desconto_pix_bp: number | null; versao_pdv: number | null }[]>`
+				SELECT ultimo_contato_em, ultimo_estoque_em, desconto_pix_bp, versao_pdv FROM pdv_sync WHERE id = 1 FOR UPDATE`;
 			// A página pode estar em cache de antes da queda: confere aqui também
 			if (lojaOffline({ vistaEm: sync?.ultimo_contato_em ?? null, estoqueEm: sync?.ultimo_estoque_em ?? null })) {
 				throw new PdvError('LOJA_OFFLINE', 'O sistema da loja está sem conexão agora. Manda o pedido pelo WhatsApp que a gente separa.', 503);
+			}
+			// the store PC must understand card payments for site orders (contract 3)
+			if ((sync?.versao_pdv ?? 0) < 3) {
+				throw new PdvError('LOJA_OFFLINE', 'O pagamento pelo site está pausado. Envie seu pedido pelo WhatsApp.', 503);
 			}
 			await expirarNaoConfirmados(tx);
 
@@ -191,11 +211,11 @@ class CloudPdv implements PdvClient {
 				SELECT
 					count(*) FILTER (WHERE telefone_contato = ${telefone})::int AS por_telefone,
 					count(*) FILTER (WHERE ${ipHash}::text IS NOT NULL AND ip_hash = ${ipHash})::int AS por_ip
-				FROM pdv_pedido WHERE status IN ('AGUARDANDO_CONFIRMACAO', 'PAGAMENTO_PENDENTE')`;
+				FROM pdv_pedido WHERE status IN ('AGUARDANDO_PAGAMENTO', 'AGUARDANDO_CONFIRMACAO', 'PAGAMENTO_PENDENTE')`;
 			if (abertos.por_telefone >= MAX_ABERTOS_POR_TELEFONE || abertos.por_ip >= MAX_ABERTOS_POR_IP) {
 				throw new PdvError(
 					'LIMITE_PEDIDOS',
-					'Você já tem pedidos em aberto. Conclui o pagamento (ou espera a loja confirmar) antes de fazer outro.',
+					'Você já tem pedidos aguardando pagamento. Conclua um deles ou aguarde.',
 					429,
 				);
 			}
@@ -222,7 +242,7 @@ class CloudPdv implements PdvClient {
 			}
 			if (faltando.length) {
 				const nomes = faltando.map(({ produtoId }) => porId.get(produtoId)!.nome).join(', ');
-				throw new PdvError('ESTOQUE_INSUFICIENTE', `Sem estoque suficiente pra: ${nomes}.`, 409, faltando);
+				throw new PdvError('ESTOQUE_INSUFICIENTE', `Sem estoque suficiente para: ${nomes}.`, 409, faltando);
 			}
 
 			// O preço vem sempre do PDV (a última foto), nunca do navegador
@@ -234,21 +254,12 @@ class CloudPdv implements PdvClient {
 			const total = itens.reduce((s, i) => s + i.totalCentavos, 0);
 			// O desconto no Pix do momento fica no pedido: se a loja mudar depois, o cliente paga o que viu
 			const descontoPixBp = sync?.desconto_pix_bp ?? null;
+			// Pix total item by item, the same rule as the PDV (`totalPix`)
+			const totalPix = itens.reduce((sum, i) => sum + pixPrice(i.precoUnitarioCentavos, { descontoPixBp: descontoPixBp ?? 0 }) * i.quantidade, 0);
 			const [pedido] = await tx<LinhaPedido[]>`
-				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, ip_hash, desconto_pix_bp)
-				VALUES (${id}, 'AGUARDANDO_CONFIRMACAO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${ipHash}, ${descontoPixBp})
+				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos)
+				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix})
 				RETURNING *`;
-			const [evento] = await tx<{ id: string }[]>`
-				INSERT INTO pdv_evento (tipo, pedido_id, payload)
-				VALUES ('PEDIDO_CRIADO', ${id}, ${tx.json({
-					numero: pedido.numero,
-					itens: itens.map(({ produtoId, descricao, quantidade, precoUnitarioCentavos }) => ({ produtoId, descricao, quantidade, precoUnitarioCentavos })),
-					nomeContato: nome,
-					telefoneContato: telefone,
-					...(descontoPixBp !== null ? { descontoPixBp } : {}),
-				})})
-				RETURNING id`;
-			await tx`UPDATE pdv_pedido SET evento_id = ${evento.id} WHERE id = ${id}`;
 			return publico(pedido);
 		});
 	}
@@ -265,6 +276,28 @@ class CloudPdv implements PdvClient {
 
 export const cloudPdv: PdvClient = new CloudPdv();
 
+/**
+ * Queues PEDIDO_CRIADO for the store PC (once per order) when its payment is approved. Returns the event id.
+ * Called inside the approval transaction, with the order row locked.
+ */
+export async function enfileirarPedido(tx: Tx, pedidoId: string): Promise<string | null> {
+	const [p] = await tx<(LinhaPedido & { evento_id: string | null })[]>`SELECT * FROM pdv_pedido WHERE id = ${pedidoId}`;
+	if (!p) return null;
+	if (p.evento_id) return p.evento_id;
+	const [evento] = await tx<{ id: string }[]>`
+		INSERT INTO pdv_evento (tipo, pedido_id, payload)
+		VALUES ('PEDIDO_CRIADO', ${p.id}, ${tx.json({
+			numero: p.numero,
+			itens: p.itens.map(({ produtoId, descricao, quantidade, precoUnitarioCentavos }) => ({ produtoId, descricao, quantidade, precoUnitarioCentavos })),
+			nomeContato: p.nome_contato,
+			telefoneContato: p.telefone_contato,
+			...(p.desconto_pix_bp !== null ? { descontoPixBp: p.desconto_pix_bp } : {}),
+		})})
+		RETURNING id`;
+	await tx`UPDATE pdv_pedido SET evento_id = ${evento.id} WHERE id = ${p.id}`;
+	return evento.id;
+}
+
 /** Desconto no Pix definido no PDV (null = o PDV ainda não mandou: Pix e cartão com o mesmo preço). */
 export async function descontoPixDaLoja(): Promise<number | null> {
 	const [s] = await sql()<{ desconto_pix_bp: number | null }[]>`SELECT desconto_pix_bp FROM pdv_sync WHERE id = 1`;
@@ -272,10 +305,10 @@ export async function descontoPixDaLoja(): Promise<number | null> {
 }
 
 /** Quando o PC da loja falou com o site pela última vez e quando o site aceitou o último estoque dele. */
-export async function contatoDaLoja(): Promise<{ vistaEm: Date | null; estoqueEm: Date | null }> {
-	const [s] = await sql()<{ ultimo_contato_em: Date | null; ultimo_estoque_em: Date | null }[]>`
-		SELECT ultimo_contato_em, ultimo_estoque_em FROM pdv_sync WHERE id = 1`;
-	return { vistaEm: s?.ultimo_contato_em ?? null, estoqueEm: s?.ultimo_estoque_em ?? null };
+export async function contatoDaLoja(): Promise<{ vistaEm: Date | null; estoqueEm: Date | null; versaoPdv: number | null }> {
+	const [s] = await sql()<{ ultimo_contato_em: Date | null; ultimo_estoque_em: Date | null; versao_pdv: number | null }[]>`
+		SELECT ultimo_contato_em, ultimo_estoque_em, versao_pdv FROM pdv_sync WHERE id = 1`;
+	return { vistaEm: s?.ultimo_contato_em ?? null, estoqueEm: s?.ultimo_estoque_em ?? null, versaoPdv: s?.versao_pdv ?? null };
 }
 
 /** Estado da sincronização para a checagem de saúde (/api/pdv-sync/saude). */
@@ -433,11 +466,15 @@ export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv:
 				// O "pago" daqui foi otimista (gravado na aprovação): a situação do PDV vale, mesmo voltando para
 				// "pagamento pendente" (ex.: a loja já recebia na comanda). Pagamento repetido: continua pago.
 				if (r.pedido && r.pedido.status !== 'PAGO') {
+					// checkout order refused by the store (e.g. sold out): it may already be RECUSADO from the
+					// PEDIDO_CRIADO result in this same ack; keep that status and add the refund to the reason
 					await tx`
-						UPDATE pdv_pedido SET status = ${r.pedido.status}, numero_pdv = ${r.pedido.numeroPdv}, valido_ate = ${r.pedido.validoAte},
+						UPDATE pdv_pedido SET
+							status = CASE WHEN status IN ('PAGAMENTO_PENDENTE', 'PAGO') THEN ${r.pedido.status} ELSE status END,
+							numero_pdv = ${r.pedido.numeroPdv}, valido_ate = ${r.pedido.validoAte},
 							motivo = ${`Pagamento devolvido: ${r.pedido.motivo ?? MOTIVO_RECUSA[r.motivo.split(':')[0]] ?? 'a loja não conseguiu fechar a venda'}`.slice(0, 300)},
 							total_pix_centavos = ${r.pedido.totalPixCentavos ?? null}, atualizado_em = now()
-						WHERE id = ${r.pedido.pedidoId} AND status IN ('PAGAMENTO_PENDENTE', 'PAGO')`;
+						WHERE id = ${r.pedido.pedidoId} AND status IN ('PAGAMENTO_PENDENTE', 'PAGO', 'RECUSADO', 'CANCELADO', 'EXPIRADO')`;
 				}
 				continue;
 			}
@@ -466,8 +503,8 @@ export async function manutencao() {
 		await expirarNaoConfirmados(tx);
 		// LGPD: um dia depois de encerrado, o site guarda só primeiro nome e 4 dígitos
 		const pedidos = await tx`
-			UPDATE pdv_pedido SET nome_contato = split_part(nome_contato, ' ', 1), telefone_contato = right(telefone_contato, 4), contato_mascarado = true
-			WHERE NOT contato_mascarado AND status NOT IN ('AGUARDANDO_CONFIRMACAO', 'PAGAMENTO_PENDENTE')
+			UPDATE pdv_pedido SET nome_contato = split_part(nome_contato, ' ', 1), telefone_contato = right(telefone_contato, 4), email_contato = NULL, contato_mascarado = true
+			WHERE NOT contato_mascarado AND status NOT IN ('AGUARDANDO_PAGAMENTO', 'AGUARDANDO_CONFIRMACAO', 'PAGAMENTO_PENDENTE')
 				AND atualizado_em < now() - interval '1 day'`;
 		// Evento: depois que a loja recebeu, ou quando o pedido dele já foi mascarado acima (expirou sem a
 		// loja ver). Roda depois dos pedidos para pegar os mascarados nesta mesma passada.

@@ -19,9 +19,9 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 	} catch {
 		/* sem IP */
 	}
-	if (await ehRobo(request)) return json({ erro: { codigo: 'ACESSO_NEGADO', mensagem: 'Não deu pra confirmar por aqui. Assina no balcão da loja.' } }, 403);
+	if (await ehRobo(request)) return json({ erro: { codigo: 'ACESSO_NEGADO', mensagem: 'Falha na verificação de segurança. Recarregue a página e tente novamente.' } }, 403);
 	if (!(await dentroDoLimite(ip).catch(() => true))) {
-		return json({ erro: { codigo: 'MUITAS_TENTATIVAS', mensagem: 'Muitas tentativas seguidas. Espera uns minutos.' } }, 429);
+		return json({ erro: { codigo: 'MUITAS_TENTATIVAS', mensagem: 'Muitas tentativas seguidas. Aguarde alguns minutos.' } }, 429);
 	}
 	if (!request.headers.get('content-type')?.includes('application/json')) return json({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'Envie JSON.' } }, 415);
 	const body = await readJson(request);
@@ -29,7 +29,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 	try {
 		({ planos } = await planosDoSite());
 	} catch {
-		return json({ erro: { codigo: 'ERRO_INTERNO', mensagem: 'Não deu para assinar agora. Tenta de novo em instantes.' } }, 503);
+		return json({ erro: { codigo: 'ERRO_INTERNO', mensagem: 'Não foi possível concluir a assinatura. Tente novamente.' } }, 503);
 	}
 	const v = validarAssinatura(body, planos);
 	if (!v.ok) return json({ erro: { codigo: 'DADOS_INVALIDOS', mensagem: v.mensagem, detalhes: { campo: v.campo } } }, 400);

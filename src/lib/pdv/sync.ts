@@ -53,10 +53,11 @@ export interface EventoPedidoCriado {
 }
 
 /**
- * O cliente pagou o pedido no site (Pix pelo Mercado Pago). O site só oferece o pagamento depois que a loja separou
- * o estoque (pedido em PAGAMENTO_PENDENTE com `totalPixCentavos`), e só manda o evento com o pagamento já conferido
- * no Mercado Pago. O PDV fecha a venda; se o pedido não puder mais ser pago (cancelado, já pago, valor errado),
- * recusa e o site devolve o dinheiro.
+ * The customer paid the order on the site (Mercado Pago: Pix, credit or debit card, or Mercado Pago balance, which
+ * arrives as DEBITO). The site checkout is pay-first: it sends PEDIDO_CRIADO and this event together, right after
+ * the payment is confirmed at Mercado Pago. The PDV closes the sale; if the order cannot be paid any more (no stock,
+ * cancelled, already paid, wrong amount), it refuses and the site refunds the customer.
+ * Amount: PIX pays the Pix total (`descontoPixBp` of the order); the other methods pay the full (card) price.
  */
 export interface EventoPagamentoPedido {
   id: number;
@@ -98,7 +99,7 @@ export interface EventoAssinaturaCancelada {
   payload: { motivo: string | null };
 }
 
-export type MetodoOnline = "PIX" | "CREDITO";
+export type MetodoOnline = "PIX" | "CREDITO" | "DEBITO";
 export type EventoSite = EventoPedidoCriado | EventoPagamentoPedido | EventoAssinaturaPaga | EventoAssinaturaCancelada;
 
 export type ResultadoEvento =
@@ -283,7 +284,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const inteiro = (v: unknown, min: number, max: number) => (Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null);
 
 const data = (v: unknown) => { const t = texto(v, 40); return t && !Number.isNaN(Date.parse(t)) ? t : null; };
-const metodoOnline = (v: unknown): MetodoOnline | null => (v === "PIX" || v === "CREDITO" ? v : null);
+const metodoOnline = (v: unknown): MetodoOnline | null => (v === "PIX" || v === "CREDITO" || v === "DEBITO" ? v : null);
 const idPagamento = (v: unknown) => { const t = texto(v, 64); return t && /^[A-Za-z0-9_-]+$/.test(t) ? t : null; };
 
 /** Confere um evento vindo do site. Devolve null se o formato for inválido (o evento é recusado, não trava a fila). */

@@ -14,6 +14,8 @@ export interface Vitrine {
 	lojaEstoqueEm: string | null;
 	/** Desconto no Pix definido no PDV, em centésimos de % (null = o PDV ainda não mandou). */
 	descontoPixBp: number | null;
+	/** Sync contract version of the store PC (checkout needs 3 or more). */
+	versaoPdv: number | null;
 }
 
 const TONS: Tone[] = ['cyan', 'yellow', 'pink'];
@@ -26,7 +28,7 @@ const slugify = (text: string) =>
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-|-$/g, '') || 'produtos';
 
-const VAZIA: Vitrine = { families: [], disponivel: false, erro: false, lojaVistaEm: null, lojaEstoqueEm: null, descontoPixBp: null };
+const VAZIA: Vitrine = { families: [], disponivel: false, erro: false, lojaVistaEm: null, lojaEstoqueEm: null, descontoPixBp: null, versaoPdv: null };
 
 /** Desconto no Pix definido no PDV (Cadastros → Site); sem ele, Pix e cartão custam o mesmo. */
 export const regrasPagamento = (descontoPixBp: number | null): PaymentRules => ({ descontoPixBp: descontoPixBp ?? 0 });
@@ -59,7 +61,7 @@ export function variante(p: ProdutoCatalogo): ProductVariant {
  */
 export async function carregarVitrine(): Promise<Vitrine> {
 	try {
-		const [catalogo, { vistaEm, estoqueEm }, descontoPixBp] = await Promise.all([getPdv().listarCatalogo(), contatoDaLoja(), descontoPixDaLoja()]);
+		const [catalogo, { vistaEm, estoqueEm, versaoPdv }, descontoPixBp] = await Promise.all([getPdv().listarCatalogo(), contatoDaLoja(), descontoPixDaLoja()]);
 		// Loja que nunca sincronizou: vitrine vazia com o WhatsApp
 		if (!vistaEm) return VAZIA;
 
@@ -87,7 +89,7 @@ export async function carregarVitrine(): Promise<Vitrine> {
 				};
 			});
 
-		return { families, disponivel: true, erro: false, lojaVistaEm: vistaEm.toISOString(), lojaEstoqueEm: estoqueEm?.toISOString() ?? null, descontoPixBp };
+		return { families, disponivel: true, erro: false, lojaVistaEm: vistaEm.toISOString(), lojaEstoqueEm: estoqueEm?.toISOString() ?? null, descontoPixBp, versaoPdv };
 	} catch (error) {
 		// Banco fora do ar: a página responde 503 sem cache (ver /loja), então a CDN não troca a última
 		// página boa por uma vitrine vazia; sem página boa em cache, o visitante vê a vitrine vazia com o WhatsApp

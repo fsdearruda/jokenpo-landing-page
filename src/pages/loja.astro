@@ -7,6 +7,7 @@ import { CONDICOES, IDIOMAS, JOGOS, LOW_STOCK_THRESHOLD, nomeDe, type PaymentRul
 import { MAX_QUANTIDADE_POR_ITEM, pedidosNoSite } from '../lib/pdv';
 import { lojaOffline } from '../lib/pdv/estoque';
 import { carregarVitrine, regrasPagamento } from '../lib/vitrine';
+import { mercadoPagoConfigurado } from '../lib/mp/cliente';
 import PromoBanners from '../components/PromoBanners.astro';
 import ProductCard from '../components/loja/ProductCard.astro';
 import Sacola from '../components/loja/Sacola.astro';
@@ -23,7 +24,7 @@ if (!siteData.shop.enabled) {
 	return Astro.redirect('/', 307);
 }
 
-const { families, disponivel, erro, lojaVistaEm, lojaEstoqueEm, descontoPixBp } = await carregarVitrine();
+const { families, disponivel, erro, lojaVistaEm, lojaEstoqueEm, descontoPixBp, versaoPdv } = await carregarVitrine();
 if (erro) {
 	// Banco fora do ar: 503 sem cache, para a CDN não trocar a última vitrine boa por uma vazia
 	Astro.response.status = 503;
@@ -38,8 +39,8 @@ const pageUrl = `${siteUrl}/loja`;
 const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
 /** PC da loja sem mandar estoque há horas (ou estoque parado): catálogo continua, pedido vai pelo WhatsApp. */
 const lojaPausada = disponivel && lojaOffline({ vistaEm: lojaVistaEm, estoqueEm: lojaEstoqueEm });
-/** Pedido criado no site (a loja confirma o estoque); senão a sacola manda o pedido pelo WhatsApp. */
-const orderApi = pedidosNoSite && disponivel && !lojaPausada;
+/** Online checkout (pay on the site); otherwise the bag sends the order by WhatsApp. */
+const orderApi = pedidosNoSite && disponivel && !lojaPausada && mercadoPagoConfigurado() && (versaoPdv ?? 0) >= 3;
 
 const stockLevel = (stock: number) => (stock <= 0 ? 'out' : stock <= LOW_STOCK_THRESHOLD ? 'low' : 'ok');
 const stockText = { out: 'Esgotado', low: 'Últimas unidades', ok: 'Em estoque' } as const;
@@ -61,7 +62,7 @@ const filtrosCarta = cartas.length
 		].filter((f) => f.valores.length > 1)
 	: [];
 
-/** Banner em pé ou quadrado vai para a coluna da sacola no desktop, sem empurrar os produtos. */
+/** A tall or square banner gets a side column on desktop, without pushing the products down. */
 const hasSideBanner = activeBanners('loja', ['tall', 'square']).length > 0;
 
 /** URL da foto principal de cada variação, para o JSON-LD. */
@@ -228,8 +229,9 @@ const jsonLd = [
 				</p>
 			</div>
 
-			<Sacola orderApi={orderApi} whatsappNumber={whatsappNumber} feeOn={feeOn} cartHint={modeText.cartHint} />
 		</div>
+
+		<Sacola checkout={orderApi} whatsappNumber={whatsappNumber} feeOn={feeOn} cartHint={modeText.cartHint} />
 
 		<button type="button" class="cart-bar" data-role="cart-bar" aria-controls="sacola" aria-expanded="false" hidden>
 			<span class="cart-bar-count">
@@ -295,27 +297,23 @@ const jsonLd = [
 	}
 
 	/* Vitrine + sacola */
-	/*
-	* Desktop: título e vitrine à esquerda, sacola à direita. Com banner em pé, ele ocupa o
-	* topo da coluna da sacola e a sacola (fixa ao rolar) vem logo abaixo.
-	*/
+	/* The bag is a drawer on every screen: the catalog takes the full width (a tall banner gets a side column) */
 	.shop-layout {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 22.5rem;
-		grid-template-rows: auto 1fr;
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-areas:
-			'intro cart'
-			'catalog cart';
+			'intro'
+			'catalog';
 		column-gap: clamp(1.5rem, 2.5vw, 2.5rem);
 		align-items: start;
 	}
 
 	.shop-layout.has-side-banner {
-		grid-template-rows: auto auto 1fr;
+		grid-template-columns: minmax(0, 1fr) 22.5rem;
+		grid-template-rows: auto 1fr;
 		grid-template-areas:
 			'intro side'
-			'catalog side'
-			'catalog cart';
+			'catalog side';
 	}
 
 	.shop-intro {
@@ -548,12 +546,6 @@ const jsonLd = [
 		text-underline-offset: 3px;
 	}
 
-	/* Barra e gaveta no celular/tablet */
-	.cart-bar,
-	.cart-backdrop {
-		display: none;
-	}
-
 	@media (max-width: 1023px) {
 		.shop-layout,
 			.shop-layout.has-side-banner {
@@ -572,7 +564,9 @@ const jsonLd = [
 				margin-inline: auto;
 		}
 
-		.cart-backdrop:not([hidden]) {
+	}
+
+	.cart-backdrop:not([hidden]) {
 				position: fixed;
 				inset: 0;
 				z-index: 29;
@@ -627,9 +621,8 @@ const jsonLd = [
 		.shop {
 				padding-bottom: 7rem;
 		}
-	}
 
-	@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
+	@media (prefers-reduced-motion: no-preference) {
 		.cart-bar.is-pulse {
 				animation: barPulse 420ms var(--ease-out);
 		}

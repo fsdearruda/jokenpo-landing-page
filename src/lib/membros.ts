@@ -25,19 +25,19 @@ export type DadosAssinatura = { nivel: number; forma: FormaAssinatura; nome: str
 export function validarAssinatura(bruto: unknown, planos: PlanoFoto[]): { ok: true; dados: DadosAssinatura } | { ok: false; campo: string; mensagem: string } {
 	const b = (typeof bruto === 'object' && bruto ? bruto : {}) as Record<string, unknown>;
 	const nivel = Number(b.nivel);
-	if (!planos.some((p) => p.nivel === nivel)) return { ok: false, campo: 'nivel', mensagem: 'Escolha um plano.' };
+	if (!planos.some((p) => p.nivel === nivel)) return { ok: false, campo: 'nivel', mensagem: 'Escolha um plano para continuar.' };
 	const forma = b.forma === 'CARTAO' || b.forma === 'PIX' ? b.forma : null;
-	if (!forma) return { ok: false, campo: 'forma', mensagem: 'Escolha como quer pagar.' };
+	if (!forma) return { ok: false, campo: 'forma', mensagem: 'Escolha como deseja pagar.' };
 	const nome = String(b.nome ?? '').trim().replace(/\s+/g, ' ');
-	if (nome.length < 2 || nome.length > 80) return { ok: false, campo: 'nome', mensagem: 'Informe seu nome (2 a 80 letras).' };
+	if (nome.length < 2 || nome.length > 80) return { ok: false, campo: 'nome', mensagem: 'Informe seu nome completo.' };
 	const cpf = String(b.cpf ?? '').replace(/\D/g, '');
-	if (!cpfValido(cpf)) return { ok: false, campo: 'cpf', mensagem: 'Confere o CPF: os números não batem.' };
+	if (!cpfValido(cpf)) return { ok: false, campo: 'cpf', mensagem: 'Informe um CPF válido com 11 dígitos.' };
 	const email = String(b.email ?? '').trim().toLowerCase();
 	if (email.length > 120 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, campo: 'email', mensagem: 'Informe um e-mail válido.' };
 	let telefone = String(b.telefone ?? '').replace(/\D/g, '');
 	if (telefone.length >= 12 && telefone.startsWith('55')) telefone = telefone.slice(2);
-	if (!/^[1-9]{2}9?\d{8}$/.test(telefone)) return { ok: false, campo: 'telefone', mensagem: 'Informe um telefone ou WhatsApp com DDD.' };
-	if (b.aceite !== true) return { ok: false, campo: 'aceite', mensagem: 'Leia e aceite as regras da assinatura.' };
+	if (!/^[1-9]{2}9?\d{8}$/.test(telefone)) return { ok: false, campo: 'telefone', mensagem: 'Informe um celular válido com DDD.' };
+	if (b.aceite !== true) return { ok: false, campo: 'aceite', mensagem: 'Confirme os termos da assinatura para continuar.' };
 	return { ok: true, dados: { nivel, forma, nome, cpf, email, telefone } };
 }
 
