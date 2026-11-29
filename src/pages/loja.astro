@@ -16,6 +16,13 @@ import { activeBanners } from '../lib/banners';
 // não os do último deploy.
 export const prerender = false;
 
+// Loja desligada no CMS (`shop.enabled`): volta para a página inicial, sem consultar o banco.
+// Redirecionamento temporário: ao religar, o endereço volta a valer.
+if (!siteData.shop.enabled) {
+	Astro.response.headers.set('Cache-Control', 'public, max-age=0, s-maxage=60');
+	return Astro.redirect('/', 307);
+}
+
 const { families, disponivel, erro, lojaVistaEm, lojaEstoqueEm, descontoPixBp } = await carregarVitrine();
 if (erro) {
 	// Banco fora do ar: 503 sem cache, para a CDN não trocar a última vitrine boa por uma vazia

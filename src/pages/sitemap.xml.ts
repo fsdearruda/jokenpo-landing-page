@@ -1,4 +1,5 @@
 import type { APIRoute } from 'astro';
+import { site } from '../lib/content';
 import { getPdv } from '../lib/pdv';
 import { SITE_URL } from '../lib/site-url';
 
@@ -9,10 +10,11 @@ const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 export const GET: APIRoute = async () => {
 	const siteUrl = SITE_URL;
-	const catalogo = await getPdv().listarCatalogo().catch(() => null);
+	// Loja desligada no CMS: só a página inicial, sem consultar o banco
+	const catalogo = site.shop.enabled ? await getPdv().listarCatalogo().catch(() => null) : null;
 	const urls = [
 		`${siteUrl}/`,
-		`${siteUrl}/loja`,
+		...(site.shop.enabled ? [`${siteUrl}/loja`] : []),
 		...(catalogo ?? []).flatMap((p) => (p.slug ? [`${siteUrl}/loja/${p.slug}`] : [])),
 	];
 	const body = [

@@ -6,7 +6,7 @@ export const prerender = true;
 
 export const GET: APIRoute = () => {
 	const siteUrl = SITE_URL;
-	const { name, description, location, contact, hours, agenda, boardgamePasses, boardgames, extras, faq } =
+	const { name, description, location, contact, hours, agenda, boardgamePasses, boardgames, extras, faq, shop } =
 		siteData;
 
 	const tiers = new Map(boardgamePasses.afternoon.tiers.map((t) => [t.id, t]));
@@ -23,7 +23,11 @@ export const GET: APIRoute = () => {
 		`- [Página Principal](${siteUrl}/): Apresentação da loja, destaques da comunidade e chamadas de ação.`,
 		`- [Como Funciona](${siteUrl}/#como-funciona): Passo a passo simples para quem vai jogar na loja pela primeira vez.`,
 		`- [Tabela de Passes e Jogos](${siteUrl}/#jogar): Tabela de preços do Passe da Tarde, Dia do Boardgame, Passe de Sábado e Pegue e Jogue por hora.`,
-		`- [Loja](${siteUrl}/loja): Shields, deck boxes, triple packs e outros produtos com preço e estoque do sistema da loja. O cliente faz o pedido no site, a loja confirma o estoque e o pagamento é combinado pelo WhatsApp, com retirada no balcão.`,
+		...(shop.enabled
+			? [
+					`- [Loja](${siteUrl}/loja): Shields, deck boxes, triple packs e outros produtos com preço e estoque do sistema da loja. O cliente faz o pedido no site, a loja confirma o estoque e o pagamento é combinado pelo WhatsApp, com retirada no balcão.`,
+				]
+			: []),
 		`- [Agenda de Torneios](${siteUrl}/#agenda): Programação semanal com torneios de Pokémon, Magic, Yu-Gi-Oh!, One Piece e boardgames.`,
 		`- [Card Games e Comunidade](${siteUrl}/#sobre): Informações sobre os card games suportados, produtos lacrados e cartas avulsas.`,
 		`- [Dúvidas Frequentes](${siteUrl}/#duvidas): Respostas sobre decks próprios, como jogar sem grupo e reservas.`,
@@ -32,7 +36,9 @@ export const GET: APIRoute = () => {
 		`- [Comunidade Oficial no WhatsApp](${contact.communityWhatsapp}): Grupo de jogadores para combinar partidas e avisos de torneios.`,
 		`- [WhatsApp Direto da Loja](${whatsappUrl}): Canal direto para dúvidas de balcão e reservas de mesa.`,
 		`- [Instagram Oficial @jokenpoficial](${contact.instagram}): Atualizações, fotos de eventos e avisos gerais.`,
-		`- [Sitemap XML](${siteUrl}/sitemap.xml): Mapa de URLs do site, inclusive a página de cada produto da loja (/loja/<produto>), com preço, estoque e descrição.`,
+		shop.enabled
+			? `- [Sitemap XML](${siteUrl}/sitemap.xml): Mapa de URLs do site, inclusive a página de cada produto da loja (/loja/<produto>), com preço, estoque e descrição.`
+			: `- [Sitemap XML](${siteUrl}/sitemap.xml): Mapa de URLs do site.`,
 		'',
 		'## Localização e Contato',
 		`- Endereço: ${location.venue} — ${location.street}, ${location.neighborhood}, CEP ${location.postalCode}`,
@@ -57,10 +63,14 @@ export const GET: APIRoute = () => {
 			(g) => `- ${g.name} (${tiers.get(g.category)?.name ?? g.category}, ${tiers.get(g.category)?.price ?? ''}/h) — ${g.players} · ${g.tag} · Editora: ${g.publisher}`,
 		),
 		'',
-		'## Produtos para Retirada na Loja',
-		`- [Loja](${siteUrl}/loja): Catálogo com preço e estoque de agora, direto do sistema da loja (shields, deck boxes, booster packs, acessórios e cartas avulsas).`,
-		`- [Páginas de produto](${siteUrl}/sitemap.xml): Cada produto tem a própria página em /loja/<produto>, listada no sitemap, com preço no Pix e no cartão, estoque e descrição.`,
-		'',
+		...(shop.enabled
+			? [
+					'## Produtos para Retirada na Loja',
+					`- [Loja](${siteUrl}/loja): Catálogo com preço e estoque de agora, direto do sistema da loja (shields, deck boxes, booster packs, acessórios e cartas avulsas).`,
+					`- [Páginas de produto](${siteUrl}/sitemap.xml): Cada produto tem a própria página em /loja/<produto>, listada no sitemap, com preço no Pix e no cartão, estoque e descrição.`,
+					'',
+				]
+			: []),
 		'## Estrutura e Serviços na Loja',
 		...extras.map((e) => `- ${e.title}: ${e.description}`),
 		'',
