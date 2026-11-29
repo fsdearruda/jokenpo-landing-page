@@ -3,6 +3,17 @@
 Landing page e loja da Jokenpo (jokenpo.cards): Astro 7, TypeScript estrito, CSS nativo, Decap CMS e
 Vercel. Estrutura, rotas e variáveis: `README.md`.
 
+## Code language (strict)
+
+- Write all new code in English: identifiers (variables, functions, types, files), comments, JSDoc, test names and
+  log messages. Never add Portuguese to code.
+- Only exceptions: (1) text that customers or store staff read (UI copy, emails, WhatsApp messages, the `mensagem` of
+  API errors) stays in Brazilian Portuguese; (2) existing names that are persisted or part of the sync contract
+  (database tables and columns, Prisma models and fields, fields in the contract file, API routes and JSON keys) keep
+  their current names. Renaming them needs a migration plan agreed with the owner.
+- When changing existing Portuguese code, write the new parts in English and translate the comments of the lines you
+  touch. Do not mass-rename existing identifiers in an unrelated change.
+
 ## Branches
 
 - Trabalhe a partir de `develop`: branch de tarefa saindo de `develop` e PR para `develop`. O `main` é produção

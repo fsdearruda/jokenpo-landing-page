@@ -273,17 +273,57 @@ describe('assinatura pelo site', () => {
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_CANCELADA' && e.assinaturaId === id)).toBe(true);
 	});
 
-	it('CPF que já é membro recebe o link de novo por e-mail', async () => {
+	it('CPF que já é membro: link de novo só para o e-mail cadastrado', async () => {
 		const r = await assinar(dados);
 		const link = linkDe(r);
 		await pixDaMensalidade(link.searchParams.get('id')!, link.searchParams.get('t')!);
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
 		emails.length = 0;
+		// different email (anyone who knows the CPF): no email and the link is not rotated
 		expect(await assinar({ ...dados, email: 'outro@exemplo.com' })).toEqual({ jaMembro: true });
+		expect(emails).toHaveLength(0);
+		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).not.toBeNull();
+		// the registered email gets a new link that replaces the old one
+		expect(await assinar(dados)).toEqual({ jaMembro: true });
 		expect(emails[0].to).toEqual(['bia@exemplo.com']);
-		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).toBeNull(); // link antigo trocado
+		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).toBeNull();
 	});
+
+	it('Pix pago depois de cancelar a assinatura não reativa: é devolvido', async () => {
+		const r = await assinar(dados);
+		const link = linkDe(r);
+		const [id, t] = [link.searchParams.get('id')!, link.searchParams.get('t')!];
+		await pixDaMensalidade(id, t);
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+		await sql()`UPDATE membro SET pago_ate = now() + interval '2 days'`;
+		await pixDaMensalidade(id, t); // ORD2, next month's
+		// cancelling also cancels the open Pix at Mercado Pago
+		await cancelarPeloLink(id, t);
+		expect(orders.get('ORD2')?.status).toBe('canceled');
+		// even if it gets paid (the cancel failed there), it does not reactivate and goes back to the customer
+		await sql()`UPDATE mp_pagamento SET status = 'PENDENTE' WHERE mp_order_id = 'ORD2'`;
+		orders.get('ORD2')!.status = 'action_required';
+		pagarOrder('ORD2');
+		expect(await (await avisoOrder('ORD2')).json()).toMatchObject({ resultado: 'ESTORNAR' });
+		expect((await membroPeloLink(id, t))?.status).toBe('CANCELADA');
+		const [pg] = await sql()`SELECT status FROM mp_pagamento WHERE mp_order_id = 'ORD2'`;
+		expect(pg.status).toBe('ESTORNADO');
+		expect((await listarEventos(0, 50, 3)).filter((e) => e.tipo === 'ASSINATURA_PAGA')).toHaveLength(1);
+	});
+
+	it('cobrança do cartão depois de cancelada fica para devolver e vira alerta', async () => {
+		await assinar({ ...dados, forma: 'CARTAO' });
+		await sql()`UPDATE membro SET status = 'CANCELADA'`;
+		cobrancaMp = { id: 7, preapproval_id: 'PRE1', transaction_amount: 120, payment: { id: 999, status: 'approved' } };
+		pagamentoMp = { id: 999, status: 'approved', transaction_amount: 120, date_approved: new Date().toISOString() };
+		expect(await processarCobrancaMp('7')).toBe('ESTORNAR');
+		await sql()`UPDATE mp_pagamento SET atualizado_em = now() - interval '1 hour'`;
+		expect((await estadoDaSincronizacao()).pagamentosParaResolver).toBe(1);
+		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_PAGA')).toBe(false);
+	});
+
 
 	it('cartão recorrente: checkout do Mercado Pago, cobrança mensal uma vez só e cancelamento lá', async () => {
 		const r = await assinar({ ...dados, forma: 'CARTAO', nivel: 3 });

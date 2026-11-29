@@ -315,6 +315,11 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 		box-shadow: 4px 4px 0 var(--ink);
 	}
 
+	/* the button's hard shadow was hiding the global focus ring */
+	.cart-cta:focus-visible {
+		box-shadow: 0 0 0 2px var(--ink), 0 0 0 5px var(--yellow);
+	}
+
 	.cart-cta:disabled {
 		cursor: progress;
 		opacity: 0.75;
@@ -506,7 +511,9 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 	.pix-form,
 	.pix-code {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 0.625rem;
+		min-inline-size: 0;
 	}
 
 	.pix-lead {
@@ -541,6 +548,7 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 
 	.pix-copy-input {
 		inline-size: 100%;
+		min-inline-size: 0;
 		min-block-size: 44px;
 		padding: 0.5rem 0.75rem;
 		border: 2px solid var(--ink);
@@ -553,7 +561,7 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 	}
 
 	.pix-copy-input:focus-visible {
-		outline: 3px solid var(--cyan);
+		outline: 3px solid var(--ink);
 		outline-offset: 2px;
 	}
 

@@ -372,6 +372,11 @@ const jsonLd = planos.length
 		box-shadow: 4px 4px 0 var(--white);
 	}
 
+	/* focus ring visible on the card's yellow, cyan and pink */
+	.plano-cta:focus-visible {
+		box-shadow: 0 0 0 3px var(--white), 0 0 0 6px var(--ink);
+	}
+
 	.regras,
 	.assinar {
 		max-inline-size: 44rem;
@@ -473,7 +478,7 @@ const jsonLd = planos.length
 
 	.opcao:has(input:focus-visible),
 	.aceite:has(input:focus-visible) {
-		outline: 3px solid var(--cyan);
+		outline: 3px solid var(--ink);
 		outline-offset: 2px;
 	}
 
@@ -485,6 +490,7 @@ const jsonLd = planos.length
 
 	.campo input {
 		inline-size: 100%;
+		min-inline-size: 0;
 		min-block-size: 48px;
 		padding: 0.625rem 0.875rem;
 		border: 2px solid var(--ink);
@@ -496,7 +502,7 @@ const jsonLd = planos.length
 	}
 
 	.campo input:focus-visible {
-		outline: 3px solid var(--cyan);
+		outline: 3px solid var(--ink);
 		outline-offset: 2px;
 	}
 
@@ -528,6 +534,10 @@ const jsonLd = planos.length
 	.assinar-form .button {
 		justify-self: start;
 		box-shadow: 4px 4px 0 var(--ink);
+	}
+
+	.assinar-form .button:focus-visible {
+		box-shadow: 0 0 0 2px var(--ink), 0 0 0 5px var(--yellow);
 	}
 
 	.assinar-form .button:disabled {

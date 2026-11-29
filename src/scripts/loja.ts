@@ -429,7 +429,10 @@ if (root) {
 		const panel = optional('[data-role="order-status"]');
 		if (!panel) return;
 		panel.hidden = !order;
-		if (!order) return;
+		if (!order) {
+			renderPix(false);
+			return;
+		}
 		$('[data-role="order-number"]', panel).textContent = String(order.numero);
 		const state = $('[data-role="order-state"]', panel);
 		state.dataset.state = order.status;
@@ -461,7 +464,10 @@ if (root) {
 		if (!order || FINAL.includes(order.status)) return;
 		if (document.visibilityState === 'visible') {
 			try {
+				const sentFor = { id: order.id, status: order.status };
 				const response = await fetch(`/api/pdv/pedidos/${order.id}`, { headers: { accept: 'application/json' } });
+				// The order changed while this request was in flight (dismissed, or marked paid by the Pix poll): drop this stale answer
+				if (!order || order.id !== sentFor.id || order.status !== sentFor.status) throw new Error('stale');
 				if (response.status === 404) {
 					order = null;
 				} else if (response.ok) {
@@ -495,6 +501,8 @@ if (root) {
 	let pix: PixDoPedido | null = null;
 	let pixTimer: number | undefined;
 	let pixRestaurado = false;
+	/** Pix code currently on screen: the QR, the copy field and the live status only change when it changes. */
+	let pixShown: string | null = null;
 	const pixPanel = optional('[data-role="order-pix"]');
 
 	function hora(iso: string | null) {
@@ -502,9 +510,9 @@ if (root) {
 	}
 
 	function renderPix(on: boolean) {
-		if (!pixPanel || !order) return;
-		pixPanel.hidden = !on;
-		if (!on) {
+		if (!pixPanel) return;
+		pixPanel.hidden = !on || !order;
+		if (!on || !order) {
 			window.clearTimeout(pixTimer);
 			return;
 		}
@@ -512,14 +520,15 @@ if (root) {
 		const aberto = pix?.status === 'PENDENTE' && !!pix.qrCode;
 		$('[data-role="pix-form"]', pixPanel).hidden = aberto;
 		$('[data-role="pix-code"]', pixPanel).hidden = !aberto;
-		if (aberto) {
+		if (aberto && pix!.qrCode !== pixShown) {
+			pixShown = pix!.qrCode;
 			const img = $<HTMLImageElement>('[data-role="pix-qr"]', pixPanel);
 			img.hidden = !pix!.qrCodeBase64;
 			if (pix!.qrCodeBase64) img.src = `data:image/png;base64,${pix!.qrCodeBase64}`;
 			$<HTMLInputElement>('[data-role="pix-copia"]', pixPanel).value = pix!.qrCode!;
 			$('[data-role="pix-status"]', pixPanel).textContent = `Aguardando o pagamento de ${formatPrice(pix!.valorCentavos)}. O código vale até ${hora(pix!.expiraEm)}; esta tela atualiza sozinha.`;
 		}
-		// Recarregou a página com um Pix gerado: busca o código de novo uma vez
+		// Page reloaded with a Pix already generated: fetch the code again once
 		if (!pixRestaurado) {
 			pixRestaurado = true;
 			void consultarPix();
@@ -529,14 +538,19 @@ if (root) {
 	async function consultarPix() {
 		window.clearTimeout(pixTimer);
 		if (!order || !pixPanel) return;
+		const orderId = order.id;
 		try {
-			const response = await fetch(`/api/pdv/pedidos/${order.id}/pix`, { headers: { accept: 'application/json' } });
-			const data: unknown = await response.json();
-			const atual = (data as { pix?: unknown })?.pix;
-			pix = ehPix(atual) ? atual : null;
+			const response = await fetch(`/api/pdv/pedidos/${orderId}/pix`, { headers: { accept: 'application/json' } });
+			// Server or network hiccup: keep the code on screen and try again on the next tick
+			if (response.ok) {
+				const data: unknown = await response.json().catch(() => null);
+				const atual = (data as { pix?: unknown } | null)?.pix;
+				if (order?.id === orderId) pix = ehPix(atual) ? atual : null;
+			}
 		} catch {
-			/* sem rede: tenta no próximo ciclo */
+			/* offline: try again on the next tick */
 		}
+		if (!order || order.id !== orderId) return;
 		if (pix?.status === 'APROVADO' && order.status === 'PAGAMENTO_PENDENTE') {
 			order = { ...order, status: 'PAGO', pagavelOnline: false };
 			announce.textContent = `Pedido ${order.numero}: pagamento recebido.`;
@@ -545,10 +559,14 @@ if (root) {
 			return;
 		}
 		if (pix?.status === 'EXPIRADO') {
+			// Only say "expired" about a code this page was showing (on reload the last Pix may be an old one)
+			if (pixShown) {
+				const erro = $('[data-role="pix-error"]', pixPanel);
+				erro.textContent = 'O código do Pix venceu. Gere outro para pagar.';
+				erro.hidden = false;
+			}
 			pix = null;
-			const erro = $('[data-role="pix-error"]', pixPanel);
-			erro.textContent = 'O código do Pix venceu. Gere outro para pagar.';
-			erro.hidden = false;
+			pixShown = null;
 		}
 		renderOrder();
 		if (pix?.status === 'PENDENTE' && document.visibilityState === 'visible') pixTimer = window.setTimeout(consultarPix, 5_000);
@@ -580,10 +598,11 @@ if (root) {
 				headers: { 'content-type': 'application/json', accept: 'application/json' },
 				body: JSON.stringify({ email }),
 			});
-			const data: unknown = await response.json();
+			const data: unknown = await response.json().catch(() => null);
 			if (!response.ok || !ehPix(data)) {
 				erro.textContent = erroDa(data)?.mensagem ?? 'Não deu pra gerar o Pix agora. Tenta de novo ou combina no WhatsApp.';
 				erro.hidden = false;
+				emailInput.focus(); // the disabled button would leave focus nowhere
 				return;
 			}
 			registrar('pix-gerado', { revenue: data.valorCentavos / 100, currency: 'BRL' });
@@ -768,6 +787,10 @@ if (root) {
 
 		$('[data-role="order-dismiss"]').addEventListener('click', () => {
 			window.clearTimeout(pollTimer);
+			window.clearTimeout(pixTimer);
+			pix = null;
+			pixShown = null;
+			pixRestaurado = false;
 			order = null;
 			saveOrder();
 			renderOrder();

@@ -60,8 +60,11 @@ const publico = (p: LinhaPagamento): PixPublico => ({
 
 const emailValido = (e: string) => e.length <= 120 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type Alvo = { pedidoId?: string; membroId?: string };
+
 /** Grava a cobrança Pix criada no Mercado Pago. */
-async function gravarPix(tx: Tx, order: OrderMp, alvo: { pedidoId?: string; membroId?: string }, valorCentavos: number) {
+async function gravarPix(tx: Tx, order: OrderMp, alvo: Alvo, valorCentavos: number) {
 	const expira = order.pagamento?.expiraEm ? new Date(order.pagamento.expiraEm) : new Date(Date.now() + MINUTOS_PIX * 60_000);
 	const [linha] = await tx<LinhaPagamento[]>`
 		INSERT INTO mp_pagamento (id, tipo, pedido_id, membro_id, mp_order_id, valor_centavos, metodo, status, qr_code, qr_code_base64, ticket_url, expira_em)
@@ -79,25 +82,77 @@ async function pixAberto(tx: Tx, alvo: { pedidoId?: string; membroId?: string })
 	return p ?? null;
 }
 
-/** Cancela no Mercado Pago os Pix ainda pendentes (vencendo) antes de gerar outro. Falha não impede o novo. */
-export async function cancelarPixAntigos(tx: Tx, alvo: { pedidoId?: string; membroId?: string }) {
+/**
+ * Cancels still-pending Pix charges at Mercado Pago before creating another one (or when cancelling the subscription).
+ * Runs outside any transaction because it calls the network. If a cancel fails, the order is checked: if it was paid,
+ * it gets approved here and the function returns true (the caller must not create another Pix).
+ */
+export async function cancelarPixAntigos(alvo: Alvo): Promise<boolean> {
+	const db = sql();
 	const antigos = alvo.pedidoId
-		? await tx<{ id: string; mp_order_id: string }[]>`SELECT id, mp_order_id FROM mp_pagamento WHERE pedido_id = ${alvo.pedidoId} AND status = 'PENDENTE' AND mp_order_id IS NOT NULL`
-		: await tx<{ id: string; mp_order_id: string }[]>`SELECT id, mp_order_id FROM mp_pagamento WHERE membro_id = ${alvo.membroId!} AND status = 'PENDENTE' AND mp_order_id IS NOT NULL`;
+		? await db<{ id: string; mp_order_id: string }[]>`SELECT id, mp_order_id FROM mp_pagamento WHERE pedido_id = ${alvo.pedidoId} AND status = 'PENDENTE' AND mp_order_id IS NOT NULL`
+		: await db<{ id: string; mp_order_id: string }[]>`SELECT id, mp_order_id FROM mp_pagamento WHERE membro_id = ${alvo.membroId!} AND status = 'PENDENTE' AND mp_order_id IS NOT NULL`;
+	let pago = false;
 	for (const a of antigos) {
 		try {
 			await cancelarOrder(a.mp_order_id);
-			await tx`UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now() WHERE id = ${a.id}`;
+			await db`UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now() WHERE id = ${a.id} AND status = 'PENDENTE'`;
 		} catch (error) {
-			// já pago ou já vencido no Mercado Pago: a conciliação resolve
 			console.error('[pagamentos] não deu para cancelar o Pix antigo', a.mp_order_id, error instanceof Error ? error.message : error);
+			// already paid or expired at Mercado Pago: check now (reconciliation checks again later)
+			try {
+				if ((await processarOrder(await buscarOrder(a.mp_order_id))) === 'APROVADO') pago = true;
+			} catch {
+				/* left for reconciliation */
+			}
 		}
+	}
+	return pago;
+}
+
+/**
+ * Creates a new Pix: returns the open one if any; cancels old ones (if one was already paid, returns its state);
+ * creates it at Mercado Pago outside any transaction (one DB connection per function) and saves it in a short
+ * transaction. `conferir` runs inside it with the order or member row locked (e.g. the subscription was cancelled
+ * meanwhile).
+ */
+export async function novoPix(alvo: Alvo, a: { valorCentavos: number; email: string; descricao: string; conferir: (tx: Tx) => Promise<void> }): Promise<PixPublico> {
+	const db = sql();
+	const aberto = await pixAberto(db, alvo);
+	if (aberto) return publico(aberto);
+	if (await cancelarPixAntigos(alvo)) return (await estadoDoPix(alvo))!;
+	const order = await criarPix({
+		ref: alvo.pedidoId ? { tipo: 'PEDIDO', id: alvo.pedidoId } : { tipo: 'ASSINATURA', id: alvo.membroId! },
+		valorCentavos: a.valorCentavos,
+		email: a.email,
+		descricao: a.descricao,
+		minutos: MINUTOS_PIX,
+	});
+	let sobrou: string | null = null;
+	try {
+		return await db.begin(async (tx) => {
+			if (alvo.pedidoId) await tx`SELECT id FROM pdv_pedido WHERE id = ${alvo.pedidoId} FOR UPDATE`;
+			else await tx`SELECT id FROM membro WHERE id = ${alvo.membroId!} FOR UPDATE`;
+			await a.conferir(tx);
+			// two clicks at once: the other one already saved an open Pix; keep that one
+			const outro = await pixAberto(tx, alvo);
+			if (outro) {
+				sobrou = order.id;
+				return publico(outro);
+			}
+			return publico(await gravarPix(tx, order, alvo, a.valorCentavos));
+		});
+	} catch (error) {
+		sobrou = order.id;
+		throw error;
+	} finally {
+		if (sobrou) await cancelarOrder(sobrou).catch(() => {}); // order created but not used
 	}
 }
 
 /**
- * Pix pendente que já venceu: consulta o Mercado Pago antes de dar por perdido. Cobre o aviso (webhook) que não
- * chegou com o cliente já fora da página: pago vira aprovado, vencido vira expirado. Roda na faxina e na saúde.
+ * Overdue pending Pix: asks Mercado Pago before giving up on it. Covers a lost webhook after the customer left the
+ * page: paid becomes approved, expired becomes expired. Runs in the daily cleanup and the hourly health check.
  */
 export async function conciliarPixVencidos(limite = 30) {
 	if (!mercadoPagoConfigurado()) return { conferidos: 0, aprovados: 0 };
@@ -118,40 +173,46 @@ export async function conciliarPixVencidos(limite = 30) {
 
 // ─── Pix do pedido ──────────────────────────────────────
 
+type LinhaPagavel = { id: string; numero: number; status: string; total_pix_centavos: number | null; valido_ate: Date | null; versao_pdv: number | null };
+
+/** Can the order still be paid on the site? If not, throws the reason for the customer. */
+function conferirPagavel(p: LinhaPagavel | undefined): asserts p is LinhaPagavel {
+	if (!p) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.', 404);
+	if (pagavelOnline({ status: p.status as never, total_pix_centavos: p.total_pix_centavos, valido_ate: p.valido_ate }, (p.versao_pdv ?? 0) >= 3)) return;
+	const motivo =
+		p.status === 'PAGO' || p.status === 'ENTREGUE'
+			? 'Este pedido já está pago.'
+			: p.status === 'PAGAMENTO_PENDENTE'
+				? `Não dá mais para pagar este pedido por aqui (o prazo está acabando ou a loja já está recebendo no balcão). Combina pelo WhatsApp.`
+				: 'Este pedido não está esperando pagamento.';
+	throw new PdvError('STATUS_INVALIDO', motivo, 409);
+}
+const lerPagavel = (db: Tx, id: string) => db<LinhaPagavel[]>`
+	SELECT p.id, p.numero, p.status, p.total_pix_centavos, p.valido_ate, s.versao_pdv FROM pdv_pedido p, pdv_sync s WHERE p.id = ${id} AND s.id = 1`;
+
 /** Gera (ou devolve o que já está aberto) o Pix de um pedido que a loja já separou. */
 export async function pixDoPedido(pedidoId: string, email: string): Promise<PixPublico> {
 	if (!mercadoPagoConfigurado()) throw new PdvError('STATUS_INVALIDO', 'O pagamento pelo site está desligado agora. Combina pelo WhatsApp.', 503);
+	if (!UUID.test(pedidoId)) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.', 404);
 	const e = email.trim().toLowerCase();
 	if (!emailValido(e)) throw new PdvError('CONTATO_INVALIDO', 'Informe um e-mail válido (o Mercado Pago manda o comprovante para ele).');
-	return sql().begin(async (tx) => {
-		const [p] = await tx<{ id: string; numero: number; status: string; total_pix_centavos: number | null; valido_ate: Date | null; versao_pdv: number | null }[]>`
-			SELECT p.id, p.numero, p.status, p.total_pix_centavos, p.valido_ate, s.versao_pdv
-			FROM pdv_pedido p, pdv_sync s WHERE p.id = ${pedidoId} AND s.id = 1 FOR UPDATE OF p`;
-		if (!p) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.', 404);
-		// Primeiro o pedido: um Pix ainda aberto de um pedido que a loja cancelou não pode voltar para a tela
-		if (!pagavelOnline({ status: p.status as never, total_pix_centavos: p.total_pix_centavos, valido_ate: p.valido_ate }, (p.versao_pdv ?? 0) >= 3)) {
-			const motivo =
-				p.status === 'PAGO' || p.status === 'ENTREGUE'
-					? 'Este pedido já está pago.'
-					: p.status === 'PAGAMENTO_PENDENTE'
-						? `O prazo para pagar está acabando (menos de ${MARGEM_PAGAMENTO_MIN} min). Combina pelo WhatsApp.`
-						: 'Este pedido não está esperando pagamento.';
-			throw new PdvError('STATUS_INVALIDO', motivo, 409);
-		}
-		const aberto = await pixAberto(tx, { pedidoId });
-		if (aberto) return publico(aberto);
-		// Pix anterior quase vencendo: cancela no Mercado Pago para não ficarem dois códigos pagáveis
-		// (se o cancelamento falhar e os dois forem pagos, o segundo é recusado pela loja e devolvido)
-		await cancelarPixAntigos(tx, { pedidoId });
-		const order = await criarPix({
-			ref: { tipo: 'PEDIDO', id: p.id },
+	// Order first: an open Pix of an order the store cancelled must not come back to the screen
+	const [p] = await lerPagavel(sql(), pedidoId);
+	conferirPagavel(p);
+	return novoPix(
+		{ pedidoId },
+		{
 			valorCentavos: p.total_pix_centavos!,
 			email: e,
 			descricao: `Jokenpo · pedido #${p.numero} do site`,
-			minutos: MINUTOS_PIX,
-		});
-		return publico(await gravarPix(tx, order, { pedidoId: p.id }, p.total_pix_centavos!));
-	});
+			// again with the order locked: the store may have cancelled while Mercado Pago was answering
+			conferir: async (tx) => {
+				const [agora] = await lerPagavel(tx, pedidoId);
+				conferirPagavel(agora);
+				if (agora.total_pix_centavos !== p.total_pix_centavos) throw new PdvError('STATUS_INVALIDO', 'O valor do pedido mudou. Tenta de novo.', 409);
+			},
+		},
+	);
 }
 
 /**
@@ -167,7 +228,7 @@ export async function estadoDoPix(alvo: { pedidoId?: string; membroId?: string }
 	if (p.status === 'PENDENTE' && p.mp_order_id && (!p.consultado_em || Date.now() - p.consultado_em.getTime() > 20_000) && mercadoPagoConfigurado()) {
 		await db`UPDATE mp_pagamento SET consultado_em = now() WHERE id = ${p.id}`;
 		try {
-			await processarOrder(await buscarOrder(p.mp_order_id));
+			if ((await processarOrder(await buscarOrder(p.mp_order_id))) === 'ESTORNAR') await estornarPendentes().catch(() => null);
 			const [atual] = await db<LinhaPagamento[]>`SELECT * FROM mp_pagamento WHERE id = ${p.id}`;
 			return publico(atual);
 		} catch (error) {
@@ -183,7 +244,7 @@ export async function estadoDoPix(alvo: { pedidoId?: string; membroId?: string }
  * Order do Mercado Pago (aviso ou consulta): paga → aprova e manda para o PDV; encerrada → expira. Order que não
  * é do site (ex.: cobrança da maquininha do PDV, que usa a mesma conta) é ignorada.
  */
-export async function processarOrder(order: OrderMp): Promise<'APROVADO' | 'EXPIRADO' | 'PENDENTE' | 'IGNORADO'> {
+export async function processarOrder(order: OrderMp): Promise<'APROVADO' | 'EXPIRADO' | 'PENDENTE' | 'IGNORADO' | 'ESTORNAR'> {
 	return sql().begin(async (tx) => {
 		const [p] = await tx<LinhaPagamento[]>`SELECT * FROM mp_pagamento WHERE mp_order_id = ${order.id} FOR UPDATE`;
 		if (!p) return 'IGNORADO';
@@ -194,10 +255,9 @@ export async function processarOrder(order: OrderMp): Promise<'APROVADO' | 'EXPI
 			const pagamentoId = order.pagamento?.id || order.id;
 			if (order.totalCentavos !== p.valor_centavos) {
 				await tx`UPDATE mp_pagamento SET status = 'ESTORNAR', mp_pagamento_id = ${pagamentoId}, motivo = ${`Valor pago (${order.totalCentavos}) diferente do cobrado`}, atualizado_em = now() WHERE id = ${p.id}`;
-				return 'EXPIRADO';
+				return 'ESTORNAR';
 			}
-			await aprovar(tx, p, pagamentoId, new Date());
-			return 'APROVADO';
+			return (await aprovar(tx, p, pagamentoId, new Date())) ? 'APROVADO' : 'ESTORNAR';
 		}
 		if (orderEncerrada(order) && p.status === 'PENDENTE') {
 			await tx`UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now() WHERE id = ${p.id}`;
@@ -207,7 +267,8 @@ export async function processarOrder(order: OrderMp): Promise<'APROVADO' | 'EXPI
 	});
 }
 
-async function aprovar(tx: Tx, p: LinhaPagamento, pagamentoId: string, pagoEm: Date) {
+/** false = not approved (monthly fee for a cancelled subscription): the payment is left to refund. */
+async function aprovar(tx: Tx, p: LinhaPagamento, pagamentoId: string, pagoEm: Date): Promise<boolean> {
 	if (p.tipo === 'PEDIDO') {
 		const [evento] = await tx<{ id: string }[]>`
 			INSERT INTO pdv_evento (tipo, pedido_id, payload)
@@ -216,10 +277,15 @@ async function aprovar(tx: Tx, p: LinhaPagamento, pagamentoId: string, pagoEm: D
 		await tx`UPDATE mp_pagamento SET status = 'APROVADO', mp_pagamento_id = ${pagamentoId}, aprovado_em = ${pagoEm}, evento_id = ${evento.id}, atualizado_em = now() WHERE id = ${p.id}`;
 		// O cliente já vê "pago"; se a loja recusar (ex.: cancelou antes), o ack devolve o dinheiro e corrige o status
 		await tx`UPDATE pdv_pedido SET status = 'PAGO', motivo = NULL, atualizado_em = now() WHERE id = ${p.pedido_id} AND status = 'PAGAMENTO_PENDENTE'`;
-		return;
+		return true;
 	}
 	const eventoId = await registrarMensalidade(tx, p.membro_id!, { valorCentavos: p.valor_centavos, pagamentoId, metodo: p.metodo, pagoEm });
+	if (!eventoId) {
+		await tx`UPDATE mp_pagamento SET status = 'ESTORNAR', mp_pagamento_id = ${pagamentoId}, motivo = 'Pago depois de a assinatura ser cancelada', atualizado_em = now() WHERE id = ${p.id}`;
+		return false;
+	}
 	await tx`UPDATE mp_pagamento SET status = 'APROVADO', mp_pagamento_id = ${pagamentoId}, aprovado_em = ${pagoEm}, evento_id = ${eventoId}, atualizado_em = now() WHERE id = ${p.id}`;
+	return true;
 }
 
 type LinhaMembro = {
@@ -227,9 +293,14 @@ type LinhaMembro = {
 	mp_assinatura: string | null; pago_ate: Date | null;
 };
 
-/** Mensalidade paga: soma um mês, ativa o membro e avisa o PDV (que abre o ciclo com inscrições e consumação). */
+/**
+ * Monthly fee paid: adds a month, activates the member and tells the PDV (which opens the cycle with entries and
+ * consumação). A cancelled subscription (or one replaced by a new sign-up) is not revived: returns null and the
+ * payment is left to refund (Pix is refunded automatically; for card, the health email warns).
+ */
 async function registrarMensalidade(tx: Tx, membroId: string, pg: { valorCentavos: number; pagamentoId: string; metodo: 'PIX' | 'CREDITO'; pagoEm: Date }) {
 	const [m] = await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${membroId} FOR UPDATE`;
+	if (m.status === 'CANCELADA') return null;
 	await tx`
 		UPDATE membro SET pago_ate = ${novoPagoAte(m.pago_ate, pg.pagoEm)}, status = 'ATIVA', mp_link = NULL, atualizado_em = now()
 		WHERE id = ${m.id}`;
@@ -293,6 +364,10 @@ export async function processarCobrancaMp(id: string) {
 			RETURNING *`;
 		if (!novo) return 'REPETIDO';
 		const eventoId = await registrarMensalidade(tx, m.id, { valorCentavos: novo.valor_centavos, pagamentoId: pg.id, metodo: 'CREDITO', pagoEm: novo.aprovado_em ?? novo.criado_em });
+		if (!eventoId) {
+			await tx`UPDATE mp_pagamento SET status = 'ESTORNAR', motivo = 'Cobrado no cartão depois de a assinatura ser cancelada: devolva pelo app do Mercado Pago' WHERE id = ${novo.id}`;
+			return 'ESTORNAR';
+		}
 		await tx`UPDATE mp_pagamento SET evento_id = ${eventoId} WHERE id = ${novo.id}`;
 		return 'APROVADO';
 	});

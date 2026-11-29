@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { getSecret } from 'astro:env/server';
 import { json, readJson } from '../../../lib/pdv';
-import { processarAssinaturaMp, processarCobrancaMp, processarOrder } from '../../../lib/pagamentos';
+import { estornarPendentes, processarAssinaturaMp, processarCobrancaMp, processarOrder } from '../../../lib/pagamentos';
 import { buscarOrder, mercadoPagoConfigurado } from '../../../lib/mp/cliente';
 import { lerAviso, webhookAssinado } from '../../../lib/mp/regras';
 
@@ -28,6 +28,8 @@ export const POST: APIRoute = async ({ request, url }) => {
 		else if (aviso.tipo === 'subscription_preapproval') resultado = await processarAssinaturaMp(aviso.id);
 		else if (aviso.tipo === 'subscription_authorized_payment') resultado = await processarCobrancaMp(aviso.id);
 		else resultado = 'IGNORADO';
+		// payment that cannot stand (wrong amount, cancelled subscription): refund right away
+		if (resultado === 'ESTORNAR') await estornarPendentes().catch(() => null);
 		return json({ ok: true, resultado });
 	} catch (error) {
 		console.error('[mercadopago] aviso falhou', aviso.tipo, aviso.id, error instanceof Error ? error.message : error);

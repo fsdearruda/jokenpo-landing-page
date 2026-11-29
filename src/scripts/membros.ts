@@ -1,118 +1,134 @@
 /**
- * /membros no navegador: escolher o plano pelo cartão, máscaras de CPF e WhatsApp, conferir o formulário e mandar
- * para /api/membros. A resposta leva ao Mercado Pago (cartão) ou à página da assinatura (Pix).
+ * /membros in the browser: pick a plan from its card, CPF and WhatsApp masks, check the form and post it to
+ * /api/membros. The answer sends the visitor to Mercado Pago (card) or to the subscription page (Pix).
  */
 import { initBotId } from 'botid/client/core';
 import { registrar } from './analytics';
 
-const raiz = document.querySelector<HTMLElement>('[data-membros]');
-const form = raiz?.querySelector<HTMLFormElement>('[data-role="form"]');
-if (raiz && form) {
+const root = document.querySelector<HTMLElement>('[data-membros]');
+const form = root?.querySelector<HTMLFormElement>('[data-role="form"]');
+if (root && form) {
 	initBotId({ protect: [{ path: '/api/membros', method: 'POST' }] });
-	const $ = <T extends Element = HTMLElement>(s: string) => form.querySelector<T>(s)!;
-	const erro = $('[data-role="erro"]');
-	const sucesso = $('[data-role="sucesso"]');
-	const enviar = $<HTMLButtonElement>('[data-role="enviar"]');
-	const campo = (nome: string) => form.elements.namedItem(nome) as HTMLInputElement;
+	const $ = <T extends Element = HTMLElement>(selector: string) => form.querySelector<T>(selector)!;
+	const errorBox = $('[data-role="erro"]');
+	const successBox = $('[data-role="sucesso"]');
+	const submit = $<HTMLButtonElement>('[data-role="enviar"]');
+	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+	errorBox.tabIndex = -1;
 
-	// "Quero o Assinatura 2" marca o plano no formulário e leva até ele
-	raiz.querySelectorAll<HTMLAnchorElement>('[data-plano]').forEach((a) =>
-		a.addEventListener('click', (event) => {
+	// "Quero o Assinatura 2" selects that plan in the form and moves there
+	root.querySelectorAll<HTMLAnchorElement>('[data-plano]').forEach((link) =>
+		link.addEventListener('click', (event) => {
 			event.preventDefault();
-			const radio = form.querySelector<HTMLInputElement>(`input[name="nivel"][value="${a.dataset.plano}"]`);
+			const radio = form.querySelector<HTMLInputElement>(`input[name="nivel"][value="${link.dataset.plano}"]`);
 			if (radio) radio.checked = true;
-			registrar('assinatura-plano', { nivel: Number(a.dataset.plano) });
-			const titulo = document.getElementById('assinar-titulo');
-			titulo?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-			titulo?.focus({ preventScroll: true });
+			registrar('assinatura-plano', { nivel: Number(link.dataset.plano) });
+			const heading = document.getElementById('assinar-titulo');
+			heading?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+			heading?.focus({ preventScroll: true });
 		}),
 	);
 
-	const mascarar = (input: HTMLInputElement, formatar: (digitos: string) => string) =>
+	/** Formats as the visitor types, keeping the caret after the same number of digits (editing mid-field works). */
+	const mask = (input: HTMLInputElement, format: (digits: string) => string) =>
 		input.addEventListener('input', () => {
-			const fimNoFinal = input.selectionStart === input.value.length;
-			input.value = formatar(input.value.replace(/\D/g, ''));
-			if (fimNoFinal) input.setSelectionRange(input.value.length, input.value.length);
+			const caret = input.selectionStart ?? input.value.length;
+			const digitsBefore = input.value.slice(0, caret).replace(/\D/g, '').length;
+			const formatted = format(input.value.replace(/\D/g, ''));
+			if (formatted === input.value) return;
+			input.value = formatted;
+			let pos = 0;
+			for (let seen = 0; pos < formatted.length && seen < digitsBefore; pos++) if (/\d/.test(formatted[pos])) seen++;
+			input.setSelectionRange(pos, pos);
 		});
-	mascarar(campo('cpf'), (d) => {
+	mask(field('cpf'), (d) => {
 		d = d.slice(0, 11);
 		return d.replace(/^(\d{3})(\d)/, '$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1-$2');
 	});
-	mascarar(campo('telefone'), (d) => {
+	mask(field('telefone'), (d) => {
+		// pasted "+55 (84) 9…": drop the country code before cutting to 11 digits
 		if (d.length > 11 && d.startsWith('55')) d = d.slice(2);
 		d = d.slice(0, 11);
 		if (d.length <= 2) return d ? `(${d}` : '';
-		const resto = d.slice(2);
-		if (resto[0] === '9') return `(${d.slice(0, 2)}) 9${resto.length > 1 ? ` ${resto.slice(1, 5)}` : ''}${resto.length > 5 ? `-${resto.slice(5)}` : ''}`;
-		return `(${d.slice(0, 2)}) ${resto.slice(0, 4)}${resto.length > 4 ? `-${resto.slice(4)}` : ''}`;
+		const rest = d.slice(2);
+		if (rest[0] === '9') return `(${d.slice(0, 2)}) 9${rest.length > 1 ? ` ${rest.slice(1, 5)}` : ''}${rest.length > 5 ? `-${rest.slice(5)}` : ''}`;
+		return `(${d.slice(0, 2)}) ${rest.slice(0, 4)}${rest.length > 4 ? `-${rest.slice(4)}` : ''}`;
 	});
+	// room for a pasted "+55 (84) 9 0000-0000" before the mask trims it
+	field('telefone').maxLength = 20;
 
-	const mostrarErro = (mensagem: string, nome?: string) => {
-		sucesso.hidden = true;
-		erro.textContent = mensagem;
-		erro.hidden = false;
+	const showError = (message: string, name?: string) => {
+		successBox.hidden = true;
+		errorBox.textContent = message;
+		errorBox.hidden = false;
 		form.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
-		const alvo = nome ? (form.elements.namedItem(nome) as HTMLInputElement | RadioNodeList | null) : null;
-		const el = alvo instanceof RadioNodeList ? (alvo[0] as HTMLInputElement) : alvo;
+		const target = name ? (form.elements.namedItem(name) as HTMLInputElement | RadioNodeList | null) : null;
+		const el = target instanceof RadioNodeList ? (target[0] as HTMLInputElement) : target;
 		if (el) {
 			el.setAttribute('aria-invalid', 'true');
 			el.setAttribute('aria-describedby', 'm-erro');
 			el.focus();
+		} else {
+			errorBox.focus(); // no field to blame: focus the message instead of leaving focus on a disabled button
 		}
 	};
 
 	form.addEventListener('focusin', () => registrar('assinatura-iniciar'), { once: true });
 	form.addEventListener('submit', async (event) => {
 		event.preventDefault();
-		erro.hidden = true;
-		const dados = {
+		errorBox.hidden = true;
+		const data = {
 			nivel: Number((form.elements.namedItem('nivel') as RadioNodeList).value),
 			forma: (form.elements.namedItem('forma') as RadioNodeList).value,
-			nome: campo('nome').value.trim(),
-			cpf: campo('cpf').value,
-			email: campo('email').value.trim(),
-			telefone: campo('telefone').value,
-			aceite: campo('aceite').checked,
+			nome: field('nome').value.trim(),
+			cpf: field('cpf').value,
+			email: field('email').value.trim(),
+			telefone: field('telefone').value,
+			aceite: field('aceite').checked,
 		};
-		if (dados.nome.length < 2) return mostrarErro('Coloca seu nome completo.', 'nome');
-		if (dados.cpf.replace(/\D/g, '').length !== 11) return mostrarErro('O CPF tem 11 números.', 'cpf');
-		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(dados.email)) return mostrarErro('Coloca um e-mail válido: o link da assinatura chega nele.', 'email');
-		if (dados.telefone.replace(/\D/g, '').length < 10) return mostrarErro('Coloca um WhatsApp com DDD, tipo (84) 9 0000-0000.', 'telefone');
-		if (!dados.aceite) return mostrarErro('Marca que leu como funciona a assinatura.', 'aceite');
+		if (data.nome.length < 2) return showError('Coloca seu nome completo.', 'nome');
+		if (data.cpf.replace(/\D/g, '').length !== 11) return showError('O CPF tem 11 números.', 'cpf');
+		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showError('Coloca um e-mail válido: o link da assinatura chega nele.', 'email');
+		if (data.telefone.replace(/\D/g, '').length < 10) return showError('Coloca um WhatsApp com DDD, tipo (84) 9 0000-0000.', 'telefone');
+		if (!data.aceite) return showError('Marca que leu como funciona a assinatura.', 'aceite');
 
-		enviar.disabled = true;
-		enviar.textContent = 'Abrindo o pagamento…';
+		submit.disabled = true;
+		submit.textContent = 'Abrindo o pagamento…';
+		let leaving = false;
 		try {
-			const resposta = await fetch('/api/membros', {
+			const response = await fetch('/api/membros', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json', accept: 'application/json' },
-				body: JSON.stringify(dados),
+				body: JSON.stringify(data),
 			});
-			const r = (await resposta.json().catch(() => null)) as {
+			const result = (await response.json().catch(() => null)) as {
 				redirecionar?: string;
 				jaMembro?: boolean;
 				erro?: { mensagem?: string; detalhes?: { campo?: string } };
 			} | null;
-			if (!resposta.ok || !r) {
-				registrar('assinatura-erro', { status: resposta.status });
-				return mostrarErro(r?.erro?.mensagem ?? 'Não deu pra assinar agora. Tenta de novo em instantes ou assina no balcão.', r?.erro?.detalhes?.campo);
+			if (!response.ok || !result) {
+				registrar('assinatura-erro', { status: response.status });
+				return showError(result?.erro?.mensagem ?? 'Não deu pra assinar agora. Tenta de novo em instantes ou assina no balcão.', result?.erro?.detalhes?.campo);
 			}
-			if (r.jaMembro) {
-				sucesso.textContent = 'Esse CPF já tem assinatura. Mandamos o link dela para o e-mail cadastrado.';
-				sucesso.hidden = false;
+			if (result.jaMembro) {
+				successBox.textContent = 'Esse CPF já tem assinatura. O link dela está no e-mail cadastrado (se você usou o mesmo e-mail, acabamos de mandar de novo).';
+				successBox.hidden = false;
 				return;
 			}
-			if (r.redirecionar) {
-				registrar('assinatura-checkout', { nivel: dados.nivel, forma: dados.forma });
-				location.assign(r.redirecionar);
+			if (result.redirecionar) {
+				registrar('assinatura-checkout', { nivel: data.nivel, forma: data.forma });
+				leaving = true; // keep the button disabled while the browser navigates away
+				location.assign(result.redirecionar);
 				return;
 			}
-			mostrarErro('Resposta inesperada. Tenta de novo em instantes.');
+			showError('Resposta inesperada. Tenta de novo em instantes.');
 		} catch {
-			mostrarErro('Sem conexão. Confere sua internet e tenta de novo.');
+			showError('Sem conexão. Confere sua internet e tenta de novo.');
 		} finally {
-			enviar.disabled = false;
-			enviar.textContent = 'Continuar para o pagamento';
+			if (!leaving) {
+				submit.disabled = false;
+				submit.textContent = 'Continuar para o pagamento';
+			}
 		}
 	});
 }

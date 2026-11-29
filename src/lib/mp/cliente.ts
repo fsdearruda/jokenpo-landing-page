@@ -18,7 +18,21 @@ import {
 	type Referencia,
 } from './regras';
 
-const API = 'https://api.mercadopago.com';
+const PRODUCTION = 'https://api.mercadopago.com';
+/**
+ * Local testing only (fake Mercado Pago): `MP_API_URL` pointing to http://localhost. Anything else, or production on
+ * Vercel, always uses the real API.
+ */
+const API = (() => {
+	const outra = process.env.MP_API_URL;
+	if (!outra || process.env.VERCEL_ENV === 'production') return PRODUCTION;
+	try {
+		const u = new URL(outra);
+		return u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname) ? outra.replace(/\/$/, '') : PRODUCTION;
+	} catch {
+		return PRODUCTION;
+	}
+})();
 
 export class ErroMercadoPago extends Error {
 	constructor(

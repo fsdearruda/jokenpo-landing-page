@@ -62,7 +62,8 @@ export function lerOrder(json: unknown): OrderMp | null {
 		status,
 		statusDetail: texto(json.status_detail) ?? '',
 		referencia: lerReferencia(json.external_reference),
-		totalCentavos: valorParaCentavos(json.total_paid_amount ?? json.total_amount),
+		// what was actually received: total_paid_amount (Orders API); without it, the payment's paid amount; last, the order total
+		totalCentavos: valorParaCentavos(json.total_paid_amount ?? (p ? (p.paid_amount ?? p.amount) : undefined) ?? json.total_amount),
 		pagamento: p
 			? {
 					id: texto(p.id) ?? '',
@@ -76,8 +77,8 @@ export function lerOrder(json: unknown): OrderMp | null {
 	};
 }
 
-/** Paga e creditada. */
-export const orderPaga = (o: OrderMp) => o.status === 'processed' && (o.statusDetail === 'accredited' || o.pagamento?.status === 'processed');
+/** Paid and credited (partially or fully refunded does not count). */
+export const orderPaga = (o: OrderMp) => o.status === 'processed' && o.statusDetail === 'accredited';
 
 /** Não vai mais ser paga (expirou, cancelou, falhou ou foi devolvida). */
 export const orderEncerrada = (o: OrderMp) => ['canceled', 'expired', 'failed', 'refunded'].includes(o.status);
@@ -112,7 +113,8 @@ export function lerAviso(url: URL, corpo: unknown): { tipo: string; id: string }
 	const c = objeto(corpo) ? corpo : {};
 	const tipo = texto(c.type) ?? texto(c.topic) ?? url.searchParams.get('type') ?? url.searchParams.get('topic');
 	const dado = objeto(c.data) ? c.data : {};
-	const bruto = dado.id ?? url.searchParams.get('data.id') ?? url.searchParams.get('id');
+	// Mercado Pago signs the data.id in the URL, so it wins (the body's is the same when both exist)
+	const bruto = url.searchParams.get('data.id') ?? dado.id ?? url.searchParams.get('id');
 	const id = typeof bruto === 'number' ? String(bruto) : texto(bruto);
 	if (!tipo || !id || id.length > 80 || !/^[A-Za-z0-9_-]+$/.test(id)) return null;
 	return { tipo, id };

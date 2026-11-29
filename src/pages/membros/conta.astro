@@ -95,6 +95,7 @@ const situacao = !membro
 								<label for="pix-copia">Pix copia e cola</label>
 								<input id="pix-copia" data-role="copia" readonly />
 								<button type="button" class="button button-yellow" data-role="copiar">Copiar código</button>
+								<p class="status" data-role="copiado" role="status" aria-live="polite"></p>
 							</div>
 							<p class="status" data-role="status" role="status" aria-live="polite"></p>
 						</section>
@@ -186,6 +187,7 @@ const situacao = !membro
 	.pix,
 	.pix-code {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		justify-items: start;
 		gap: 0.75rem;
 		margin-block: 1.5rem;
@@ -216,6 +218,7 @@ const situacao = !membro
 
 	.pix-code input {
 		inline-size: 100%;
+		min-inline-size: 0;
 		min-block-size: 48px;
 		padding: 0.625rem 0.875rem;
 		border: 2px solid var(--ink-3);
@@ -227,7 +230,7 @@ const situacao = !membro
 	}
 
 	.pix-code input:focus-visible {
-		outline: 3px solid var(--cyan);
+		outline: 3px solid var(--ink);
 		outline-offset: 2px;
 	}
 
@@ -252,10 +255,6 @@ const situacao = !membro
 		font-weight: 700;
 	}
 
-	.cancelar summary:focus-visible {
-		outline: 3px solid var(--cyan);
-		outline-offset: 2px;
-	}
 
 	.cancelar p {
 		color: var(--mist);
@@ -264,6 +263,14 @@ const situacao = !membro
 	.button:disabled {
 		cursor: progress;
 		opacity: 0.75;
+	}
+
+	@media (forced-colors: active) {
+		.resumo,
+		.cancelar,
+		.pix-qr {
+			border-color: CanvasText;
+		}
 	}
 
 	.voltar a {

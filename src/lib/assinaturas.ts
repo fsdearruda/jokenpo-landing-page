@@ -6,8 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { sql } from './db';
 import { enviarEmail } from './email';
 import { novoSegredo, podePagarPix, precisaLembrete, segredoConfere, type DadosAssinatura } from './membros';
-import { cancelarAssinaturaMp, criarAssinaturaCartao, criarPix, mercadoPagoConfigurado } from './mp/cliente';
-import { MINUTOS_PIX, cancelarPixAntigos, estadoDoPix, registrarCancelamento, type PixPublico } from './pagamentos';
+import { buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, mercadoPagoConfigurado } from './mp/cliente';
+import { cancelarPixAntigos, novoPix, registrarCancelamento, type PixPublico } from './pagamentos';
 import type { PlanoFoto } from './pdv/sync';
 import { PdvError } from './pdv/types';
 import { SITE_URL } from './site-url';
@@ -48,7 +48,8 @@ const primeiroNome = (nome: string) => nome.split(' ')[0];
 /**
  * Cadastro pelo site. Cartão: devolve a página do Mercado Pago para cadastrar o cartão. Pix: devolve a página da
  * assinatura, onde o Pix do primeiro mês é gerado. Nos dois casos o link da assinatura vai por e-mail.
- * Quem já tem assinatura ativa com o CPF recebe o link de novo (a resposta não diz de quem é o CPF).
+ * CPF with an active subscription: the link is resent only if the email matches the registered one (otherwise anyone
+ * with someone else's CPF could rotate their link and flood their inbox).
  */
 export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: string } | { jaMembro: true }> {
 	const { planos, assinaturaOnline } = await planosDoSite();
@@ -57,6 +58,7 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 	const db = sql();
 	const [ativa] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE cpf = ${d.cpf} AND status = 'ATIVA' LIMIT 1`;
 	if (ativa) {
+		if (ativa.email !== d.email) return { jaMembro: true };
 		// novo segredo, só para o e-mail cadastrado; o link antigo só é trocado depois que o e-mail saiu
 		// (e-mail fora do ar não deixa o membro sem nenhum link que funcione)
 		const { segredo, hash } = novoSegredo();
@@ -72,7 +74,7 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 	const pendentes = await db<LinhaMembro[]>`SELECT * FROM membro WHERE cpf = ${d.cpf} AND status = 'PENDENTE'`;
 	for (const p of pendentes) {
 		if (p.mp_assinatura) await cancelarAssinaturaMp(p.mp_assinatura).catch(() => {}); // pendente no Mercado Pago: nada foi cobrado
-		await cancelarPixAntigos(db, { membroId: p.id });
+		await cancelarPixAntigos({ membroId: p.id });
 		await registrarCancelamento(p.id, 'Substituída por um cadastro novo');
 	}
 	const id = randomUUID();
@@ -117,7 +119,7 @@ async function avisar(para: string, assunto: string, linhas: string[]) {
 
 /** Membro pelo link "minha assinatura" (id + segredo). null = link inválido. */
 export async function membroPeloLink(id: string | null | undefined, segredo: string | null | undefined): Promise<Membro | null> {
-	if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return null;
+	if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
 	const [m] = await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
 	return m && segredoConfere(segredo, m.token_hash) ? paraMembro(m) : null;
 }
@@ -130,39 +132,25 @@ export async function pixDaMensalidade(id: string, segredo: string): Promise<Pix
 	const plano = planos.find((p) => p.nivel === m.nivel);
 	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'O pagamento pelo site está pausado agora. Paga no balcão da loja.', 503);
 	if (m.forma !== 'PIX') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura é no cartão: o Mercado Pago cobra sozinho todo mês.', 409);
-	if (m.status === 'CANCELADA') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura foi cancelada. Para voltar, assine de novo.', 409);
-	// Uma conexão só por função (db.ts): nada de consulta fora da transação enquanto ela está aberta
-	const novo = await sql().begin(async (tx) => {
-		const [linha] = await tx<{ email: string; pago_ate: Date | null }[]>`SELECT email, pago_ate FROM membro WHERE id = ${id} FOR UPDATE`;
-		const [aberto] = await tx<{ id: string }[]>`
-			SELECT id FROM mp_pagamento WHERE membro_id = ${id} AND status = 'PENDENTE' AND expira_em > now() + interval '2 minutes' LIMIT 1`;
-		if (aberto) return null;
+	// Check before (fast message) and again with the member row locked, once the Pix exists (it may have been cancelled
+	// or paid in another tab meanwhile)
+	const conferir = (linha: { status: string; pago_ate: Date | null }) => {
+		if (linha.status === 'CANCELADA') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura foi cancelada. Para voltar, assine de novo.', 409);
 		if (!podePagarPix(linha.pago_ate)) {
 			throw new PdvError('STATUS_INVALIDO', `Seu mês está pago até ${data(linha.pago_ate!)}. O Pix do mês seguinte libera 5 dias antes.`, 409);
 		}
-		await cancelarPixAntigos(tx, { membroId: id });
-		const order = await criarPix({
-			ref: { tipo: 'ASSINATURA', id },
+	};
+	const [linha] = await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
+	conferir(linha);
+	return novoPix(
+		{ membroId: id },
+		{
 			valorCentavos: plano.precoCentavos,
 			email: linha.email,
 			descricao: `Jokenpo · ${plano.nome} (mensalidade)`,
-			minutos: MINUTOS_PIX,
-		});
-		const expira = order.pagamento?.expiraEm ? new Date(order.pagamento.expiraEm) : new Date(Date.now() + MINUTOS_PIX * 60_000);
-		await tx`
-			INSERT INTO mp_pagamento (id, tipo, membro_id, mp_order_id, valor_centavos, metodo, status, qr_code, qr_code_base64, ticket_url, expira_em)
-			VALUES (${randomUUID()}, 'ASSINATURA', ${id}, ${order.id}, ${plano.precoCentavos}, 'PIX', 'PENDENTE',
-				${order.pagamento?.qrCode ?? null}, ${order.pagamento?.qrCodeBase64 ?? null}, ${order.pagamento?.ticketUrl ?? null}, ${expira})`;
-		return {
-			status: 'PENDENTE',
-			valorCentavos: plano.precoCentavos,
-			qrCode: order.pagamento?.qrCode ?? null,
-			qrCodeBase64: order.pagamento?.qrCodeBase64 ?? null,
-			ticketUrl: order.pagamento?.ticketUrl ?? null,
-			expiraEm: expira.toISOString(),
-		} satisfies PixPublico;
-	});
-	return novo ?? (await estadoDoPix({ membroId: id }))!;
+			conferir: async (tx) => conferir((await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`)[0]),
+		},
+	);
 }
 
 /** Cancelamento pelo próprio membro (tão fácil quanto assinar). Cartão: cancela no Mercado Pago primeiro. */
@@ -177,9 +165,15 @@ export async function cancelarPeloLink(id: string, segredo: string) {
 			await cancelarAssinaturaMp(linha.mp_assinatura);
 		} catch (error) {
 			console.error('[assinaturas] cancelamento no Mercado Pago falhou', error instanceof Error ? error.message : error);
-			throw new PdvError('STATUS_INVALIDO', 'O Mercado Pago não respondeu agora e o cartão continuaria sendo cobrado. Tenta de novo em instantes.', 502);
+			// already cancelled there (missed webhook): go on and cancel here too
+			const noMp = await buscarAssinatura(linha.mp_assinatura).catch(() => null);
+			if (noMp?.status !== 'cancelled') {
+				throw new PdvError('STATUS_INVALIDO', 'O Mercado Pago não respondeu agora e o cartão continuaria sendo cobrado. Tenta de novo em instantes.', 502);
+			}
 		}
 	}
+	// A generated, unpaid Pix must not stay payable after cancelling
+	await cancelarPixAntigos({ membroId: id });
 	await registrarCancelamento(id, 'Cancelada pelo membro no site');
 	const [depois] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
 	await avisar(depois.email, 'Assinatura Jokenpo cancelada', [
@@ -199,9 +193,15 @@ export async function cancelarPeloLink(id: string, segredo: string) {
  */
 export async function faxinaDasAssinaturas(agora = new Date()) {
 	const db = sql();
-	// Pix pendente vencido já foi conferido no Mercado Pago (conciliarPixVencidos, antes desta faxina); o que sobrar
-	// sem resposta há um dia sai como expirado
-	await db`UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now() WHERE status = 'PENDENTE' AND expira_em < now() - interval '1 day'`;
+	// An overdue pending Pix is only marked expired after Mercado Pago was checked after it expired (conciliarPixVencidos).
+	// Not checked yet (Mercado Pago down): wait; give up after 7 days.
+	await db`
+		UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now()
+		WHERE status = 'PENDENTE' AND expira_em < now() - interval '1 day' AND (consultado_em > expira_em OR expira_em < now() - interval '7 days')`;
+	// LGPD: cancelled members with no paid month for 90 days lose their personal data (payments are kept)
+	await db`
+		UPDATE membro SET nome = 'Ex-membro', cpf = '', email = '', telefone = '', token_hash = '', atualizado_em = now()
+		WHERE status = 'CANCELADA' AND cpf <> '' AND coalesce(pago_ate, criado_em) < now() - interval '90 days'`;
 	// Cadastro que nunca pagou: sai junto com os Pix vencidos dele (a chave estrangeira é conferida no fim do comando)
 	const apagados = await db`
 		WITH alvo AS (
