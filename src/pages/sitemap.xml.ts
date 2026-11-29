@@ -15,6 +15,7 @@ export const GET: APIRoute = async () => {
 	const urls = [
 		`${siteUrl}/`,
 		...(site.shop.enabled ? [`${siteUrl}/loja`] : []),
+		`${siteUrl}/membros`,
 		...(catalogo ?? []).flatMap((p) => (p.slug ? [`${siteUrl}/loja/${p.slug}`] : [])),
 	];
 	const body = [

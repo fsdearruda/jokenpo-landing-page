@@ -26,7 +26,7 @@ export const MAX_ITENS_POR_PEDIDO = 20;
  * Versão do contrato. Vai em toda chamada do PDV (`x-pdv-versao`) e volta do site (`x-site-versao`): cada lado
  * sabe o que o outro está rodando (o PC da loja atualiza à mão, o site a cada deploy). Suba quando mudar o protocolo.
  */
-export const VERSAO_CONTRATO = 2;
+export const VERSAO_CONTRATO = 3;
 
 // ─── Tipos do protocolo ─────────────────────────────────
 
@@ -52,10 +52,58 @@ export interface EventoPedidoCriado {
   };
 }
 
-export type EventoSite = EventoPedidoCriado;
+/**
+ * O cliente pagou o pedido no site (Pix pelo Mercado Pago). O site só oferece o pagamento depois que a loja separou
+ * o estoque (pedido em PAGAMENTO_PENDENTE com `totalPixCentavos`), e só manda o evento com o pagamento já conferido
+ * no Mercado Pago. O PDV fecha a venda; se o pedido não puder mais ser pago (cancelado, já pago, valor errado),
+ * recusa e o site devolve o dinheiro.
+ */
+export interface EventoPagamentoPedido {
+  id: number;
+  tipo: "PAGAMENTO_APROVADO";
+  pedidoId: string;
+  criadoEm: string;
+  payload: {
+    pagamentoId: string;   // id do pagamento no Mercado Pago (idempotência)
+    valorCentavos: number;
+    metodo: MetodoOnline;
+    pagoEm: string;
+  };
+}
+
+/** Mensalidade de assinatura paga no site (cartão recorrente ou Pix mensal), já conferida no Mercado Pago. */
+export interface EventoAssinaturaPaga {
+  id: number;
+  tipo: "ASSINATURA_PAGA";
+  assinaturaId: string; // id da assinatura no site (uuid)
+  criadoEm: string;
+  payload: {
+    nivel: number;
+    valorCentavos: number;
+    pagamentoId: string; // id do pagamento no Mercado Pago (cada mensalidade abre um ciclo, uma vez só)
+    metodo: MetodoOnline;
+    forma: "CARTAO" | "PIX";
+    pagoEm: string;
+    mpAssinatura: string | null; // id da assinatura recorrente no Mercado Pago (cartão)
+    cliente: { nome: string; cpf: string; email: string; telefone: string };
+  };
+}
+
+/** O membro cancelou no site (ou no Mercado Pago): não renova mais. O ciclo pago vale até o fim. */
+export interface EventoAssinaturaCancelada {
+  id: number;
+  tipo: "ASSINATURA_CANCELADA";
+  assinaturaId: string;
+  criadoEm: string;
+  payload: { motivo: string | null };
+}
+
+export type MetodoOnline = "PIX" | "CREDITO";
+export type EventoSite = EventoPedidoCriado | EventoPagamentoPedido | EventoAssinaturaPaga | EventoAssinaturaCancelada;
 
 export type ResultadoEvento =
-  | { eventoId: number; status: "APLICADO"; pedido: StatusPedidoSite }
+  // pedido ausente = evento de assinatura (não mexe em pedido)
+  | { eventoId: number; status: "APLICADO"; pedido?: StatusPedidoSite }
   // pedido ausente = evento em formato inválido (nada foi criado no PDV)
   | { eventoId: number; status: "RECUSADO"; motivo: string; pedido?: StatusPedidoSite; detalhes?: { produtoId: string; disponivel: number }[] };
 
@@ -66,6 +114,11 @@ export interface StatusPedidoSite {
   status: StatusSite;
   validoAte: string | null;
   motivo?: string | null;
+  /**
+   * Quanto cobrar no Pix pelo site (preço do PDV com o desconto no Pix do pedido). Só vem com o pedido esperando
+   * pagamento; ausente ou null = o site não oferece pagar online (PDV antigo ou pedido sem desconto gravado).
+   */
+  totalPixCentavos?: number | null;
 }
 
 export type StatusSite = "PAGAMENTO_PENDENTE" | "PAGO" | "ENTREGUE" | "RECUSADO" | "CANCELADO" | "EXPIRADO";
@@ -165,6 +218,18 @@ export interface LojaFoto {
   acrescimoCartaoBp: number;
   /** O preço do PDV é o do cartão; desconto para pagar no Pix, em centésimos de % (500 = 5%). Ausente = PDV antigo. */
   descontoPixBp?: number;
+  /** Planos de assinatura à venda (ativos). Ausente = PDV antigo (o site mantém o que tinha); lista vazia = nenhum. */
+  planos?: PlanoFoto[];
+}
+
+/** Plano de assinatura como o site mostra e cobra. */
+export interface PlanoFoto {
+  nivel: number;
+  nome: string;
+  precoCentavos: number;
+  inscricoes: number;          // inscrições em torneios semanais por mês
+  consumacaoCentavos: number;  // consumação na loja por mês
+  descontoBp: number;          // desconto nas compras (500 = 5%)
 }
 
 /** Foto de produto enviada pelo PDV (POST /api/pdv-sync/foto). O site guarda e devolve a URL pública. */
@@ -178,6 +243,10 @@ export interface EnvioFoto {
 /** Preço no Pix de um preço do PDV (que é o do cartão). O site usa a mesma conta, unidade por unidade. */
 export const precoPix = (centavos: number, descontoPixBp: number) =>
   descontoPixBp > 0 ? Math.round(centavos * (1 - descontoPixBp / 10_000)) : centavos;
+
+/** Total no Pix de um pedido: a mesma conta do site, unidade por unidade. */
+export const totalPix = (itens: { precoUnitarioCentavos: number; quantidade: number }[], descontoPixBp: number) =>
+  itens.reduce((s, i) => s + precoPix(i.precoUnitarioCentavos, descontoPixBp) * i.quantidade, 0);
 
 /** Limites de conteúdo (o PDV também confere ao salvar). */
 export const MAX_FOTOS_PRODUTO = 5;
@@ -208,14 +277,21 @@ const texto = (v: unknown, max: number) => (typeof v === "string" && v.trim() &&
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const inteiro = (v: unknown, min: number, max: number) => (Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null);
 
+const data = (v: unknown) => { const t = texto(v, 40); return t && !Number.isNaN(Date.parse(t)) ? t : null; };
+const metodoOnline = (v: unknown): MetodoOnline | null => (v === "PIX" || v === "CREDITO" ? v : null);
+const idPagamento = (v: unknown) => { const t = texto(v, 64); return t && /^[A-Za-z0-9_-]+$/.test(t) ? t : null; };
+
 /** Confere um evento vindo do site. Devolve null se o formato for inválido (o evento é recusado, não trava a fila). */
 export function lerEvento(bruto: unknown): EventoSite | null {
   if (!bruto || typeof bruto !== "object") return null;
   const e = bruto as Record<string, unknown>;
   const id = inteiro(e.id, 1, Number.MAX_SAFE_INTEGER);
+  const criadoEm = data(e.criadoEm);
+  if (!id || !criadoEm) return null;
+  if (e.tipo === "PAGAMENTO_APROVADO") return lerPagamentoPedido(id, criadoEm, e);
+  if (e.tipo === "ASSINATURA_PAGA" || e.tipo === "ASSINATURA_CANCELADA") return lerEventoAssinatura(id, criadoEm, e);
   const pedidoId = texto(e.pedidoId, 64);
-  const criadoEm = texto(e.criadoEm, 40);
-  if (!id || !pedidoId || !UUID.test(pedidoId) || !criadoEm || Number.isNaN(Date.parse(criadoEm)) || e.tipo !== "PEDIDO_CRIADO") return null;
+  if (!pedidoId || !UUID.test(pedidoId) || e.tipo !== "PEDIDO_CRIADO") return null;
   const p = e.payload as Record<string, unknown> | undefined;
   if (!p || !Array.isArray(p.itens) || p.itens.length === 0 || p.itens.length > MAX_ITENS_POR_PEDIDO) return null;
   const numero = inteiro(p.numero, 1, Number.MAX_SAFE_INTEGER);
@@ -236,6 +312,38 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   return {
     id, tipo: "PEDIDO_CRIADO", pedidoId, criadoEm,
     payload: { numero, itens: juntarItens(itens), nomeContato, telefoneContato, ...(descontoPixBp !== undefined ? { descontoPixBp } : {}) },
+  };
+}
+
+function lerPagamentoPedido(id: number, criadoEm: string, e: Record<string, unknown>): EventoPagamentoPedido | null {
+  const pedidoId = texto(e.pedidoId, 64);
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!pedidoId || !UUID.test(pedidoId) || !p) return null;
+  const pagamentoId = idPagamento(p.pagamentoId), valorCentavos = inteiro(p.valorCentavos, 1, 100_000_000), metodo = metodoOnline(p.metodo), pagoEm = data(p.pagoEm);
+  if (!pagamentoId || !valorCentavos || !metodo || !pagoEm) return null;
+  return { id, tipo: "PAGAMENTO_APROVADO", pedidoId, criadoEm, payload: { pagamentoId, valorCentavos, metodo, pagoEm } };
+}
+
+function lerEventoAssinatura(id: number, criadoEm: string, e: Record<string, unknown>): EventoAssinaturaPaga | EventoAssinaturaCancelada | null {
+  const assinaturaId = texto(e.assinaturaId, 64);
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!assinaturaId || !UUID.test(assinaturaId) || !p || typeof p !== "object") return null;
+  if (e.tipo === "ASSINATURA_CANCELADA") {
+    const motivo = p.motivo === null || p.motivo === undefined ? null : texto(p.motivo, 300);
+    if (motivo === null && p.motivo != null) return null;
+    return { id, tipo: "ASSINATURA_CANCELADA", assinaturaId, criadoEm, payload: { motivo } };
+  }
+  const nivel = inteiro(p.nivel, 1, 99), valorCentavos = inteiro(p.valorCentavos, 1, 100_000_000);
+  const pagamentoId = idPagamento(p.pagamentoId), metodo = metodoOnline(p.metodo), pagoEm = data(p.pagoEm);
+  const forma = p.forma === "CARTAO" || p.forma === "PIX" ? p.forma : null;
+  const mpAssinatura = p.mpAssinatura === null || p.mpAssinatura === undefined ? null : idPagamento(p.mpAssinatura);
+  const c = p.cliente as Record<string, unknown> | undefined;
+  const nome = texto(c?.nome, 80), cpf = texto(c?.cpf, 11), email = texto(c?.email, 120), telefone = texto(c?.telefone, 20);
+  if (!nivel || !valorCentavos || !pagamentoId || !metodo || !pagoEm || !forma || (p.mpAssinatura != null && !mpAssinatura)) return null;
+  if (!nome || !cpf || !/^\d{11}$/.test(cpf) || !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !telefone || !/^\d{10,13}$/.test(telefone)) return null;
+  return {
+    id, tipo: "ASSINATURA_PAGA", assinaturaId, criadoEm,
+    payload: { nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone } },
   };
 }
 
@@ -285,7 +393,12 @@ export function lerStatusPedido(v: unknown): StatusPedidoSite | null {
   const validoAte = textoOpcional(p.validoAte, 40);
   const motivo = textoOpcional(p.motivo, 300);
   if (validoAte === undefined || motivo === undefined) return null;
-  return { pedidoId: p.pedidoId, numeroPdv: p.numeroPdv, status: p.status as StatusSite, validoAte, motivo };
+  const totalPixCentavos = p.totalPixCentavos === undefined || p.totalPixCentavos === null ? p.totalPixCentavos : inteiro(p.totalPixCentavos, 1, 100_000_000);
+  if (totalPixCentavos === null && p.totalPixCentavos !== null) return null;
+  return {
+    pedidoId: p.pedidoId, numeroPdv: p.numeroPdv, status: p.status as StatusSite, validoAte, motivo,
+    ...(totalPixCentavos !== undefined ? { totalPixCentavos } : {}),
+  };
 }
 
 /** Confere um envio de estoque (POST /api/pdv-sync/estoque). null = recusa o envio inteiro. */
@@ -334,9 +447,25 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
     const acrescimo = inteiro(l?.acrescimoCartaoBp, 0, 5_000);
     const desconto = l?.descontoPixBp === undefined ? undefined : inteiro(l.descontoPixBp, 0, 5_000);
     if (acrescimo === null || desconto === null) return null;
-    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}) };
+    const planos = l?.planos === undefined ? undefined : lerPlanos(l.planos);
+    if (planos === null) return null;
+    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}) };
   }
   return { pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos, ...(loja ? { loja } : {}) };
+}
+
+/** Confere a lista de planos do envio. null = inválida. */
+export function lerPlanos(v: unknown): PlanoFoto[] | null {
+  if (!Array.isArray(v) || v.length > 10) return null;
+  const out: PlanoFoto[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const nivel = inteiro(raw?.nivel, 1, 99), nome = texto(raw?.nome, 60), preco = inteiro(raw?.precoCentavos, 100, 10_000_000);
+    const inscricoes = inteiro(raw?.inscricoes, 0, 100), consumacao = inteiro(raw?.consumacaoCentavos, 0, 10_000_000), desconto = inteiro(raw?.descontoBp, 0, 5_000);
+    if (!nivel || !nome || !preco || inscricoes === null || consumacao === null || desconto === null) return null;
+    if (out.some((p) => p.nivel === nivel)) return null;
+    out.push({ nivel, nome, precoCentavos: preco, inscricoes, consumacaoCentavos: consumacao, descontoBp: desconto });
+  }
+  return out.sort((a, b) => a.nivel - b.nivel);
 }
 
 /** Confere as confirmações de eventos (POST /api/pdv-sync/eventos/ack). null = recusa o lote. */
@@ -348,7 +477,7 @@ export function lerResultados(v: unknown): ResultadoEvento[] | null {
     if (!inteiroMin(raw?.eventoId, 1)) return null;
     const pedido = raw.pedido === undefined || raw.pedido === null ? undefined : lerStatusPedido(raw.pedido);
     if (pedido === null) return null;
-    if (raw.status === "APLICADO" && pedido) out.push({ eventoId: raw.eventoId, status: "APLICADO", pedido });
+    if (raw.status === "APLICADO") out.push({ eventoId: raw.eventoId, status: "APLICADO", ...(pedido ? { pedido } : {}) });
     else if (raw.status === "RECUSADO" && textoExato(raw.motivo, 300)) out.push({ eventoId: raw.eventoId, status: "RECUSADO", motivo: raw.motivo, pedido });
     else return null;
   }

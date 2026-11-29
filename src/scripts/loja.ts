@@ -9,6 +9,7 @@ import {
 	ehEstoque,
 	ehFalta,
 	ehPedido,
+	ehPix,
 	erroDa,
 	gravarPedido,
 	gravarSacola,
@@ -16,6 +17,7 @@ import {
 	lerSacola,
 	type Line,
 	type OrderStatus,
+	type PixDoPedido,
 	type SavedOrder,
 } from './sacola';
 
@@ -390,7 +392,9 @@ if (root) {
 		AGUARDANDO_CONFIRMACAO: () =>
 			'Recebido! A loja confere o estoque assim que o sistema da loja estiver ligado e as unidades ficam guardadas pra você enquanto isso.',
 		PAGAMENTO_PENDENTE: (o) =>
-			`Separado! Pague por Pix no WhatsApp até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`,
+			o.pagavelOnline
+				? `Separado! Pague no Pix aqui mesmo (ou combine no WhatsApp) até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`
+				: `Separado! Pague por Pix no WhatsApp até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`,
 		PAGO: () => 'Pagamento recebido. É só passar na loja 24 pra retirar.',
 		ENTREGUE: () => 'Entregue. Bom jogo!',
 		RECUSADO: () => 'Esse não deu: algum item acabou antes de a loja confirmar. Chama a gente no WhatsApp que a gente vê uma alternativa.',
@@ -443,8 +447,10 @@ if (root) {
 		const whatsapp = $<HTMLAnchorElement>('[data-role="order-whatsapp"]', panel);
 		whatsapp.href = `https://wa.me/${root!.dataset.whatsapp}?text=${encodeURIComponent(text)}`;
 		whatsapp.hidden = order.status === 'PAGO' || order.status === 'ENTREGUE';
+		const pixOn = order.status === 'PAGAMENTO_PENDENTE' && !!order.pagavelOnline && !!order.totalPixCentavos;
 		$('[data-role="order-whatsapp-label"]', panel).textContent =
-			order.status === 'RECUSADO' ? 'Falar com a loja' : 'Combinar o pagamento';
+			order.status === 'RECUSADO' ? 'Falar com a loja' : pixOn ? 'Prefiro combinar no WhatsApp' : 'Combinar o pagamento';
+		renderPix(pixOn);
 		$('[data-role="order-dismiss"]', panel).textContent = FINAL.includes(order.status) ? 'Fechar' : 'Fechar e fazer outro pedido';
 	}
 
@@ -460,7 +466,14 @@ if (root) {
 					const data: unknown = await response.json();
 					if (!ehPedido(data)) throw new Error('resposta inesperada');
 					const changed = data.status !== order.status;
-					order = { ...order, status: data.status, validoAte: data.validoAte, motivo: data.motivo };
+					order = {
+						...order,
+						status: data.status,
+						validoAte: data.validoAte,
+						motivo: data.motivo,
+						totalPixCentavos: data.totalPixCentavos ?? null,
+						pagavelOnline: data.pagavelOnline ?? false,
+					};
 					if (changed) announce.textContent = `Pedido ${order.numero}: ${ORDER_TEXT[order.status](order)}`;
 				}
 				saveOrder();
@@ -474,6 +487,131 @@ if (root) {
 	}
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'visible') void pollOrder();
+	});
+
+	/* Pix pelo site (Mercado Pago): com o pedido separado pela loja, o cliente paga aqui e a loja recebe sozinha. */
+	let pix: PixDoPedido | null = null;
+	let pixTimer: number | undefined;
+	let pixRestaurado = false;
+	const pixPanel = optional('[data-role="order-pix"]');
+
+	function hora(iso: string | null) {
+		return iso ? new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Fortaleza' }).format(new Date(iso)) : '';
+	}
+
+	function renderPix(on: boolean) {
+		if (!pixPanel || !order) return;
+		pixPanel.hidden = !on;
+		if (!on) {
+			window.clearTimeout(pixTimer);
+			return;
+		}
+		$('[data-role="pix-total"]', pixPanel).textContent = formatPrice(order.totalPixCentavos ?? 0);
+		const aberto = pix?.status === 'PENDENTE' && !!pix.qrCode;
+		$('[data-role="pix-form"]', pixPanel).hidden = aberto;
+		$('[data-role="pix-code"]', pixPanel).hidden = !aberto;
+		if (aberto) {
+			const img = $<HTMLImageElement>('[data-role="pix-qr"]', pixPanel);
+			img.hidden = !pix!.qrCodeBase64;
+			if (pix!.qrCodeBase64) img.src = `data:image/png;base64,${pix!.qrCodeBase64}`;
+			$<HTMLInputElement>('[data-role="pix-copia"]', pixPanel).value = pix!.qrCode!;
+			$('[data-role="pix-status"]', pixPanel).textContent = `Aguardando o pagamento de ${formatPrice(pix!.valorCentavos)}. O código vale até ${hora(pix!.expiraEm)}; esta tela atualiza sozinha.`;
+		}
+		// Recarregou a página com um Pix gerado: busca o código de novo uma vez
+		if (!pixRestaurado) {
+			pixRestaurado = true;
+			void consultarPix();
+		}
+	}
+
+	async function consultarPix() {
+		window.clearTimeout(pixTimer);
+		if (!order || !pixPanel) return;
+		try {
+			const response = await fetch(`/api/pdv/pedidos/${order.id}/pix`, { headers: { accept: 'application/json' } });
+			const data: unknown = await response.json();
+			const atual = (data as { pix?: unknown })?.pix;
+			pix = ehPix(atual) ? atual : null;
+		} catch {
+			/* sem rede: tenta no próximo ciclo */
+		}
+		if (pix?.status === 'APROVADO' && order.status === 'PAGAMENTO_PENDENTE') {
+			order = { ...order, status: 'PAGO', pagavelOnline: false };
+			announce.textContent = `Pedido ${order.numero}: pagamento recebido.`;
+			saveOrder();
+			renderOrder();
+			return;
+		}
+		if (pix?.status === 'EXPIRADO') {
+			pix = null;
+			const erro = $('[data-role="pix-error"]', pixPanel);
+			erro.textContent = 'O código do Pix venceu. Gere outro para pagar.';
+			erro.hidden = false;
+		}
+		renderOrder();
+		if (pix?.status === 'PENDENTE' && document.visibilityState === 'visible') pixTimer = window.setTimeout(consultarPix, 5_000);
+	}
+
+	const pixForm = optional<HTMLFormElement>('[data-role="pix-form"]');
+	pixForm?.addEventListener('submit', async (event) => {
+		event.preventDefault();
+		if (!order) return;
+		const emailInput = $<HTMLInputElement>('#pix-email', pixForm);
+		const erro = $('[data-role="pix-error"]', pixForm);
+		const enviar = $<HTMLButtonElement>('[data-role="pix-submit"]', pixForm);
+		const email = emailInput.value.trim();
+		erro.hidden = true;
+		emailInput.removeAttribute('aria-invalid');
+		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+			erro.textContent = 'Coloca um e-mail válido: o Mercado Pago manda o comprovante pra ele.';
+			erro.hidden = false;
+			emailInput.setAttribute('aria-invalid', 'true');
+			emailInput.setAttribute('aria-describedby', 'pix-error');
+			emailInput.focus();
+			return;
+		}
+		enviar.disabled = true;
+		enviar.textContent = 'Gerando o Pix…';
+		try {
+			const response = await fetch(`/api/pdv/pedidos/${order.id}/pix`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({ email }),
+			});
+			const data: unknown = await response.json();
+			if (!response.ok || !ehPix(data)) {
+				erro.textContent = erroDa(data)?.mensagem ?? 'Não deu pra gerar o Pix agora. Tenta de novo ou combina no WhatsApp.';
+				erro.hidden = false;
+				return;
+			}
+			registrar('pix-gerado', { revenue: data.valorCentavos / 100, currency: 'BRL' });
+			pix = data;
+			renderOrder();
+			$<HTMLInputElement>('[data-role="pix-copia"]').focus();
+			pixTimer = window.setTimeout(consultarPix, 5_000);
+		} catch {
+			erro.textContent = 'Sem conexão. Confere sua internet e tenta de novo.';
+			erro.hidden = false;
+		} finally {
+			enviar.disabled = false;
+			enviar.textContent = 'Gerar Pix';
+		}
+	});
+
+	optional('[data-role="pix-copy"]')?.addEventListener('click', async () => {
+		const campo = $<HTMLInputElement>('[data-role="pix-copia"]');
+		const status = $('[data-role="pix-status"]');
+		try {
+			await navigator.clipboard.writeText(campo.value);
+			status.textContent = 'Código copiado. Cola no app do seu banco, na opção Pix copia e cola.';
+		} catch {
+			// sem permissão de área de transferência: seleciona para a pessoa copiar
+			campo.select();
+			status.textContent = 'Selecionei o código: copie e cole no app do banco.';
+		}
+	});
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'visible' && pix?.status === 'PENDENTE') void consultarPix();
 	});
 
 	const orderForm = optional<HTMLFormElement>('[data-role="order-form"]');
@@ -606,6 +744,8 @@ if (root) {
 					validoAte: created.validoAte,
 					motivo: created.motivo,
 					descontoPixBp: created.descontoPixBp ?? null,
+					totalPixCentavos: created.totalPixCentavos ?? null,
+					pagavelOnline: created.pagavelOnline ?? false,
 				};
 				saveOrder();
 				cart.clear();

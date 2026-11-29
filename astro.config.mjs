@@ -35,6 +35,11 @@ export default defineConfig({
 			CRON_SECRET: envField.string({ context: 'server', access: 'secret', optional: true }),
 			RESEND_API_KEY: envField.string({ context: 'server', access: 'secret', optional: true }),
 			RESEND_EMAIL_DOMAIN: envField.string({ context: 'server', access: 'secret', optional: true }),
+			// Mercado Pago (mesma conta da maquininha do PDV): Pix dos pedidos e assinaturas de membro. Sem o token, o
+			// pagamento pelo site fica desligado (pedido continua, pago no WhatsApp; assinatura só no balcão).
+			MP_ACCESS_TOKEN: envField.string({ context: 'server', access: 'secret', optional: true }),
+			// Assinatura secreta dos avisos (Suas integrações → Webhooks). Com ela, aviso sem assinatura válida é recusado.
+			MP_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true }),
 			// false = pedido só pelo WhatsApp (o catálogo continua). Lido no build: mudar exige novo deploy.
 			PEDIDOS_NO_SITE: envField.boolean({ context: 'server', access: 'public', default: true }),
 		},

@@ -25,9 +25,10 @@ export const GET: APIRoute = () => {
 		`- [Tabela de Passes e Jogos](${siteUrl}/#jogar): Tabela de preços do Passe da Tarde, Dia do Boardgame, Passe de Sábado e Pegue e Jogue por hora.`,
 		...(shop.enabled
 			? [
-					`- [Loja](${siteUrl}/loja): Shields, deck boxes, triple packs e outros produtos com preço e estoque do sistema da loja. O cliente faz o pedido no site, a loja confirma o estoque e o pagamento é combinado pelo WhatsApp, com retirada no balcão.`,
+					`- [Loja](${siteUrl}/loja): Shields, deck boxes, triple packs e outros produtos com preço e estoque do sistema da loja. O cliente faz o pedido no site, a loja confirma o estoque e o pagamento é no Pix pelo próprio site (Mercado Pago) ou combinado pelo WhatsApp, com retirada no balcão.`,
 				]
 			: []),
+		`- [Assinatura](${siteUrl}/membros): Planos mensais com inscrições nos torneios semanais, consumação na loja e desconto nas compras no plano mais completo. Pagamento no cartão (recorrente), Pix todo mês ou no balcão.`,
 		`- [Agenda de Torneios](${siteUrl}/#agenda): Programação semanal com torneios de Pokémon, Magic, Yu-Gi-Oh!, One Piece e boardgames.`,
 		`- [Card Games e Comunidade](${siteUrl}/#sobre): Informações sobre os card games suportados, produtos lacrados e cartas avulsas.`,
 		`- [Dúvidas Frequentes](${siteUrl}/#duvidas): Respostas sobre decks próprios, como jogar sem grupo e reservas.`,

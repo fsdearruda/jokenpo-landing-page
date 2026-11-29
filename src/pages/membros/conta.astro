@@ -1,0 +1,277 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Icon from '../../components/Icon.astro';
+import { membroPeloLink, planosDoSite, type Membro } from '../../lib/assinaturas';
+import { podePagarPix } from '../../lib/membros';
+import { site as siteData } from '../../lib/content';
+
+// Página pessoal (link do e-mail): nunca em cache nem no buscador.
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+
+const id = Astro.url.searchParams.get('id');
+const segredo = Astro.url.searchParams.get('t');
+let membro: Membro | null = null;
+let plano: { nome: string; precoCentavos: number } | undefined;
+let falhou = false;
+try {
+	membro = await membroPeloLink(id, segredo);
+	if (membro) plano = (await planosDoSite()).planos.find((p) => p.nivel === membro!.nivel);
+} catch {
+	falhou = true;
+	Astro.response.status = 503;
+}
+if (!membro && !falhou) Astro.response.status = 404;
+
+const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
+const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
+const data = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
+const emDia = !!membro?.pagoAte && new Date(membro.pagoAte) > new Date();
+const pixLiberado = membro?.forma === 'PIX' && membro.status !== 'CANCELADA' && podePagarPix(membro.pagoAte ? new Date(membro.pagoAte) : null);
+const situacao = !membro
+	? ''
+	: membro.status === 'CANCELADA'
+		? emDia
+			? `Cancelada. O mês pago vale até ${data(membro.pagoAte!)}.`
+			: 'Cancelada.'
+		: membro.status === 'PENDENTE'
+			? membro.forma === 'CARTAO'
+				? 'Esperando o Mercado Pago aprovar o cartão.'
+				: 'Falta pagar o Pix do primeiro mês.'
+			: emDia
+				? `Em dia até ${data(membro.pagoAte!)}.`
+				: `Venceu em ${data(membro.pagoAte!)}.`;
+---
+
+<BaseLayout title="Minha assinatura · Jokenpo" description="Ver, pagar ou cancelar a sua assinatura Jokenpo." path="/membros/conta" robots="noindex, nofollow">
+	<div class="conta" data-conta={membro ? membro.id : undefined} data-t={membro ? segredo : undefined}>
+		<p class="eyebrow">Assinatura Jokenpo</p>
+		{
+			!membro ? (
+				<>
+					<h1>{falhou ? 'Não deu para abrir agora' : 'Link inválido'}</h1>
+					<p class="lead">
+						{falhou
+							? 'Tenta de novo em instantes.'
+							: 'Este link não vale mais (a cada e-mail novo, o link anterior é trocado). Use o do e-mail mais recente ou fale com a gente.'}
+					</p>
+					<p>
+						<a class="button button-pink" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">
+							Falar no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
+						</a>
+					</p>
+				</>
+			) : (
+				<>
+					<h1>Oi, {membro.nome.split(' ')[0]}!</h1>
+					<dl class="resumo">
+						<div>
+							<dt>Plano</dt>
+							<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)}/mês` : `Nível ${membro.nivel}`}</dd>
+						</div>
+						<div>
+							<dt>Pagamento</dt>
+							<dd>{membro.forma === 'CARTAO' ? 'Cartão de crédito (cobrança automática)' : 'Pix todo mês'}</dd>
+						</div>
+						<div>
+							<dt>Situação</dt>
+							<dd data-role="situacao">{situacao}</dd>
+						</div>
+					</dl>
+					<p class="lead">Na loja, é só dizer seu nome ou CPF no balcão: inscrições, consumação e desconto saem do plano.</p>
+
+					{membro.mpLink && (
+						<p>
+							<a class="button button-yellow" href={membro.mpLink}>Cadastrar o cartão no Mercado Pago</a>
+						</p>
+					)}
+
+					{pixLiberado && (
+						<section class="pix" aria-labelledby="pix-titulo">
+							<h2 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar o primeiro mês' : 'Pagar o próximo mês'}</h2>
+							<button type="button" class="button button-yellow" data-role="gerar">Gerar Pix{plano ? ` de ${brl(plano.precoCentavos)}` : ''}</button>
+							<div class="pix-code" data-role="codigo" hidden>
+								<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
+								<label for="pix-copia">Pix copia e cola</label>
+								<input id="pix-copia" data-role="copia" readonly />
+								<button type="button" class="button button-yellow" data-role="copiar">Copiar código</button>
+							</div>
+							<p class="status" data-role="status" role="status" aria-live="polite"></p>
+						</section>
+					)}
+					{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
+						<p class="nota">O Pix do mês seguinte libera 5 dias antes de vencer, e a gente avisa por e-mail.</p>
+					)}
+
+					{membro.status !== 'CANCELADA' && (
+						<details class="cancelar">
+							<summary>Cancelar a assinatura</summary>
+							<p>
+								Ela para de renovar{membro.forma === 'CARTAO' ? ' e o cartão deixa de ser cobrado' : ''}.
+								{emDia ? ` O mês pago continua valendo até ${data(membro.pagoAte!)}.` : ''}
+							</p>
+							<button type="button" class="button button-pink" data-role="cancelar">Sim, cancelar</button>
+							<p class="status" data-role="cancelar-status" role="status" aria-live="polite"></p>
+						</details>
+					)}
+				</>
+			)
+		}
+		<p class="voltar">
+			<a href="/membros"><Icon name="lucide:chevron-left" size={16} weight={3} /> Planos</a>
+		</p>
+	</div>
+</BaseLayout>
+
+<script>
+	import '../../scripts/membros-conta';
+</script>
+
+<style>
+	.conta {
+		max-width: 44rem;
+		margin-inline: auto;
+		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
+	}
+
+	h1 {
+		margin: 0.5rem 0 1.25rem;
+		font-size: clamp(2.25rem, 1.25rem + 4vw, 3.75rem);
+		line-height: 0.92;
+	}
+
+	h2 {
+		margin: 0;
+		font-size: clamp(1.5rem, 1.1rem + 1.5vw, 2.25rem);
+		line-height: 0.98;
+	}
+
+	.lead,
+	.nota {
+		color: var(--mist);
+		font-weight: 600;
+		line-height: 1.6;
+	}
+
+	.resumo {
+		display: grid;
+		gap: 0.75rem;
+		margin: 0 0 1.25rem;
+		padding: 1.25rem;
+		border: 2px solid var(--ink);
+		border-radius: var(--radius-card);
+		background: var(--yellow);
+		box-shadow: var(--shadow-hard-surface);
+		color: var(--ink);
+	}
+
+	.resumo div {
+		display: grid;
+		gap: 0.125rem;
+	}
+
+	.resumo dt {
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+
+	.resumo dd {
+		margin: 0;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.pix,
+	.pix-code {
+		display: grid;
+		justify-items: start;
+		gap: 0.75rem;
+		margin-block: 1.5rem;
+	}
+
+	.pix-code {
+		margin: 0;
+	}
+
+	.pix-code[hidden] {
+		display: none;
+	}
+
+	.pix-qr {
+		inline-size: min(220px, 100%);
+		block-size: auto;
+		aspect-ratio: 1;
+		border: 2px solid var(--ink);
+		border-radius: 12px;
+		background: var(--white);
+		image-rendering: pixelated;
+	}
+
+	.pix-code label {
+		font-size: 0.875rem;
+		font-weight: 700;
+	}
+
+	.pix-code input {
+		inline-size: 100%;
+		min-block-size: 48px;
+		padding: 0.625rem 0.875rem;
+		border: 2px solid var(--ink-3);
+		border-radius: 12px;
+		background: var(--white);
+		color: var(--ink);
+		font: inherit;
+		font-size: 1rem;
+	}
+
+	.pix-code input:focus-visible {
+		outline: 3px solid var(--cyan);
+		outline-offset: 2px;
+	}
+
+	.status {
+		margin: 0;
+		color: var(--mist);
+		font-weight: 600;
+	}
+
+	.cancelar {
+		margin-block: 2rem 1rem;
+		padding: 1rem 1.25rem;
+		border: 2px solid var(--ink-3);
+		border-radius: var(--radius-card);
+	}
+
+	.cancelar summary {
+		min-block-size: 44px;
+		display: flex;
+		align-items: center;
+		cursor: pointer;
+		font-weight: 700;
+	}
+
+	.cancelar summary:focus-visible {
+		outline: 3px solid var(--cyan);
+		outline-offset: 2px;
+	}
+
+	.cancelar p {
+		color: var(--mist);
+	}
+
+	.button:disabled {
+		cursor: progress;
+		opacity: 0.75;
+	}
+
+	.voltar a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-block-size: 44px;
+		color: var(--cyan);
+		font-weight: 700;
+	}
+</style>

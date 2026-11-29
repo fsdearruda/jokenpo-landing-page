@@ -1,0 +1,131 @@
+/**
+ * Chamadas ao Mercado Pago (credencial de produção da conta da loja, a mesma da maquininha Point do PDV).
+ * Só formata e envia: quem decide o que fazer com a resposta é src/lib/pagamentos.ts.
+ */
+import { randomUUID } from 'node:crypto';
+import { getSecret } from 'astro:env/server';
+import {
+	centavosParaValor,
+	lerAssinatura,
+	lerCobranca,
+	lerOrder,
+	lerPagamento,
+	referencia,
+	type AssinaturaMp,
+	type CobrancaMp,
+	type OrderMp,
+	type PagamentoMp,
+	type Referencia,
+} from './regras';
+
+const API = 'https://api.mercadopago.com';
+
+export class ErroMercadoPago extends Error {
+	constructor(
+		message: string,
+		public status: number,
+	) {
+		super(message);
+	}
+}
+
+/** Pagamento online ligado (o token da conta do Mercado Pago está na Vercel). */
+export const mercadoPagoConfigurado = () => (getSecret('MP_ACCESS_TOKEN') ?? '').length > 20;
+
+async function chamar(metodo: 'GET' | 'POST' | 'PUT', caminho: string, corpo?: unknown, idempotencia?: string): Promise<unknown> {
+	const token = getSecret('MP_ACCESS_TOKEN');
+	if (!token) throw new ErroMercadoPago('MP_ACCESS_TOKEN não configurado', 0);
+	const resposta = await fetch(API + caminho, {
+		method: metodo,
+		headers: {
+			Authorization: `Bearer ${token}`,
+			'Content-Type': 'application/json',
+			...(idempotencia ? { 'X-Idempotency-Key': idempotencia } : {}),
+		},
+		body: corpo === undefined ? undefined : JSON.stringify(corpo),
+		signal: AbortSignal.timeout(15_000),
+	});
+	const texto = await resposta.text();
+	if (!resposta.ok) throw new ErroMercadoPago(`${metodo} ${caminho.split('?')[0]}: HTTP ${resposta.status} ${texto.slice(0, 300)}`, resposta.status);
+	try {
+		return texto ? JSON.parse(texto) : null;
+	} catch {
+		throw new ErroMercadoPago(`${metodo} ${caminho}: resposta não é JSON`, resposta.status);
+	}
+}
+
+const exigir = <T>(v: T | null, oque: string): T => {
+	if (!v) throw new ErroMercadoPago(`${oque}: resposta em formato inesperado`, 502);
+	return v;
+};
+
+/**
+ * Cobrança Pix (Orders API, `type: online`). Vale `minutos` (mínimo 30 do Mercado Pago). O e-mail do pagador é
+ * obrigatório lá; o comprovante vai para ele.
+ */
+export async function criarPix(a: { ref: Referencia; valorCentavos: number; email: string; descricao: string; minutos: number; idempotencia?: string }): Promise<OrderMp> {
+	const valor = centavosParaValor(a.valorCentavos);
+	const json = await chamar(
+		'POST',
+		'/v1/orders',
+		{
+			type: 'online',
+			processing_mode: 'automatic',
+			external_reference: referencia(a.ref),
+			total_amount: valor,
+			description: a.descricao.slice(0, 150),
+			payer: { email: a.email },
+			transactions: {
+				payments: [{ amount: valor, payment_method: { id: 'pix', type: 'bank_transfer' }, expiration_time: `PT${Math.max(30, a.minutos)}M` }],
+			},
+		},
+		a.idempotencia ?? randomUUID(),
+	);
+	return exigir(lerOrder(json), 'criar Pix');
+}
+
+export async function buscarOrder(id: string): Promise<OrderMp> {
+	return exigir(lerOrder(await chamar('GET', `/v1/orders/${encodeURIComponent(id)}`)), 'buscar order');
+}
+
+/** Devolve o valor inteiro (sem `transactions` = estorno total). */
+export async function estornarOrder(id: string, idempotencia: string) {
+	await chamar('POST', `/v1/orders/${encodeURIComponent(id)}/refund`, undefined, idempotencia);
+}
+
+/** Cancela um Pix ainda não pago (status created/action_required). */
+export async function cancelarOrder(id: string) {
+	await chamar('POST', `/v1/orders/${encodeURIComponent(id)}/cancel`, undefined, randomUUID());
+}
+
+/**
+ * Assinatura no cartão sem plano (status `pending`): o Mercado Pago devolve o `init_point`, a página dele onde o
+ * membro cadastra o cartão. Depois disso ele cobra todo mês sozinho e avisa por webhook.
+ */
+export async function criarAssinaturaCartao(a: { ref: Referencia; valorCentavos: number; email: string; motivo: string; voltarPara: string }): Promise<AssinaturaMp> {
+	const json = await chamar('POST', '/preapproval', {
+		reason: a.motivo.slice(0, 150),
+		external_reference: referencia(a.ref),
+		payer_email: a.email,
+		auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: a.valorCentavos / 100, currency_id: 'BRL' },
+		back_url: a.voltarPara,
+		status: 'pending',
+	});
+	return exigir(lerAssinatura(json), 'criar assinatura');
+}
+
+export async function buscarAssinatura(id: string): Promise<AssinaturaMp> {
+	return exigir(lerAssinatura(await chamar('GET', `/preapproval/${encodeURIComponent(id)}`)), 'buscar assinatura');
+}
+
+export async function cancelarAssinaturaMp(id: string) {
+	await chamar('PUT', `/preapproval/${encodeURIComponent(id)}`, { status: 'cancelled' });
+}
+
+export async function buscarCobranca(id: string): Promise<CobrancaMp> {
+	return exigir(lerCobranca(await chamar('GET', `/authorized_payments/${encodeURIComponent(id)}`)), 'buscar cobrança');
+}
+
+export async function buscarPagamento(id: string): Promise<PagamentoMp> {
+	return exigir(lerPagamento(await chamar('GET', `/v1/payments/${encodeURIComponent(id)}`)), 'buscar pagamento');
+}

@@ -1,4 +1,5 @@
 import type { APIRoute } from 'astro';
+import { estornarPendentes } from '../../../../lib/pagamentos';
 import { confirmarEventos } from '../../../../lib/pdv/cloud';
 import { lerResultados } from '../../../../lib/pdv/sync';
 import { lerRequisicaoDoPdv, parse, syncError, respostaSync } from '../../../../lib/pdv/sync-auth';
@@ -12,7 +13,9 @@ export const POST: APIRoute = async ({ request }) => {
 	const resultados = lerResultados(parse(req.corpo));
 	if (!resultados) return respostaSync({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'Confirmação inválida.' } }, 400);
 	try {
-		await confirmarEventos(resultados, req.versao);
+		const { estornar } = await confirmarEventos(resultados, req.versao);
+		// A loja recusou um pagamento (pedido já pago, cancelado...): devolve agora. Falha fica para a faxina diária.
+		if (estornar) await estornarPendentes().catch((error) => console.error('[pagamentos] estorno após ack falhou', error instanceof Error ? error.message : error));
 		return respostaSync({ ok: true });
 	} catch (error) {
 		return syncError(error);

@@ -69,8 +69,12 @@ O site só mostra e recebe pedidos.
   `Product`), listada no `/sitemap.xml`.
 - **Pedido**: a sacola pede nome e WhatsApp e cria o pedido, que fica **aguardando confirmação** até o PC da loja
   conferir o estoque (mesmo com o PC desligado na hora: ele aplica quando liga). Com estoque, a loja separa e o
-  cliente tem 48 h para pagar por Pix no WhatsApp; sem estoque, o pedido é recusado. O cliente acompanha na sacola.
+  cliente tem 48 h para pagar: no **Pix pelo próprio site** (Mercado Pago; a loja recebe sozinha) ou no WhatsApp; sem
+  estoque, o pedido é recusado. O cliente acompanha na sacola.
   Se o PC passar de 6 h sem mandar estoque (ou 30 min conectado com o estoque recusado), ou com `PEDIDOS_NO_SITE=false`, a sacola manda o pedido pelo WhatsApp.
+
+- **`/membros`**: assinatura mensal (planos vindos do PDV) no cartão recorrente ou Pix todo mês, e `/membros/conta`
+  (link por e-mail) para pagar o Pix do mês ou cancelar. Inscrições, consumação e desconto são usados no PDV.
 
 O PC da loja só faz chamadas de saída (rotas `/api/pdv-sync/*`, assinadas com HMAC); o site guarda uma cópia do
 catálogo e a fila de pedidos num Postgres (Neon) e as fotos no Vercel Blob. Operação do site:
@@ -174,7 +178,9 @@ Consulte [.env.example](.env.example). Nunca versione chaves ou segredos reais n
 | `PDV_SYNC_TOKEN` | Segredo compartilhado com o PC da loja (`SITE_SYNC_TOKEN` no PDV) | Sim, para a sincronização |
 | `CRON_SECRET` | Autoriza as rotas do Vercel Schedules (`vercel.json`): `saude-pdv` (alerta) e `manutencao-pdv` (faxina diária) | Sim, para alertas e faxina (só Production) |
 | `IP_HASH_SECRET` | Sal do hash de IP do limite de pedidos (sem ele, usa `PDV_SYNC_TOKEN`) | Recomendado |
-| `RESEND_API_KEY`, `RESEND_EMAIL_DOMAIN` | E-mail de alerta para contato@jokenpo.cards (integração Resend da Vercel; domínio verificado no DNS) | Sim, para os alertas |
+| `RESEND_API_KEY`, `RESEND_EMAIL_DOMAIN` | E-mail de alerta para contato@jokenpo.cards e e-mails aos membros (integração Resend da Vercel; domínio verificado no DNS) | Sim, para os alertas e a assinatura |
+| `MP_ACCESS_TOKEN` | Access Token de produção do Mercado Pago (mesma conta da maquininha do PDV): Pix dos pedidos e assinaturas | Para o pagamento online (sem ele, pedido é pago no WhatsApp e assinatura só no balcão) |
+| `MP_WEBHOOK_SECRET` | Assinatura secreta dos avisos do Mercado Pago (Webhooks); com ela, aviso sem assinatura válida é recusado | Recomendado |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob das fotos de produto enviadas pelo PDV | Sim (criada pela integração) |
 | `DATABASE_URL_UNPOOLED` | Conexão direta do Neon, usada só pelas migrações (`scripts/db-migrate.mjs`) | Não (criada pela integração; sem ela usa `DATABASE_URL`) |
 | `PDV_REPO_DIR` | Pasta local do repositório do PDV para `pnpm sync:contract` | Não (padrão `../jokenpo-pdv`) |

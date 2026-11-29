@@ -27,7 +27,26 @@ export type SavedOrder = {
 	motivo: string | null;
 	/** Desconto no Pix gravado no pedido; ausente/null = pedido antigo, vale o da página. */
 	descontoPixBp?: number | null;
+	/** Total no Pix confirmado pela loja e se dá para pagar no site agora (Mercado Pago). */
+	totalPixCentavos?: number | null;
+	pagavelOnline?: boolean;
 };
+
+/** Situação do Pix de um pedido (`/api/pdv/pedidos/:id/pix`). */
+export type PixDoPedido = {
+	status: 'PENDENTE' | 'APROVADO' | 'EXPIRADO' | 'ESTORNAR' | 'ESTORNADO';
+	valorCentavos: number;
+	qrCode: string | null;
+	qrCodeBase64: string | null;
+	expiraEm: string | null;
+};
+export const ehPix = (v: unknown): v is PixDoPedido =>
+	objeto(v) &&
+	['PENDENTE', 'APROVADO', 'EXPIRADO', 'ESTORNAR', 'ESTORNADO'].includes(v.status as string) &&
+	Number.isInteger(v.valorCentavos) &&
+	textoOuNull(v.qrCode) &&
+	textoOuNull(v.qrCodeBase64) &&
+	textoOuNull(v.expiraEm);
 
 export const SACOLA_KEY = 'jokenpo:sacola';
 export const PEDIDO_KEY = 'jokenpo:pedido';
@@ -50,7 +69,9 @@ export const ehPedido = (v: unknown): v is SavedOrder =>
 	v.itens.every((i) => objeto(i) && typeof i.descricao === 'string' && Number.isInteger(i.quantidade)) &&
 	textoOuNull(v.validoAte) &&
 	textoOuNull(v.motivo) &&
-	(v.descontoPixBp === undefined || v.descontoPixBp === null || Number.isInteger(v.descontoPixBp));
+	(v.descontoPixBp === undefined || v.descontoPixBp === null || Number.isInteger(v.descontoPixBp)) &&
+	(v.totalPixCentavos === undefined || v.totalPixCentavos === null || Number.isInteger(v.totalPixCentavos)) &&
+	(v.pagavelOnline === undefined || typeof v.pagavelOnline === 'boolean');
 
 const ler = (chave: string): unknown => {
 	try {

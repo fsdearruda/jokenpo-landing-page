@@ -83,6 +83,10 @@ export interface PedidoPublico {
 	criadoEm: string;
 	/** Desconto no Pix (centésimos de %) do momento do pedido; null = pedido antigo (vale o desconto atual). */
 	descontoPixBp: number | null;
+	/** Total no Pix confirmado pela loja (o que o site cobra online). null = a loja ainda não mandou. */
+	totalPixCentavos?: number | null;
+	/** Dá para pagar no Pix pelo site agora (loja separou, pagamento online ligado, prazo com folga). */
+	pagavelOnline?: boolean;
 }
 
 export type PdvErrorCode =
@@ -113,7 +117,8 @@ export interface PdvClient {
 	buscarPorSlug(slug: string): Promise<ProdutoCatalogo | null>;
 	/** `origem.ipHash` (hash do IP, nunca o IP) limita pedidos em aberto por aparelho. */
 	criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string }): Promise<PedidoPublico>;
-	buscarPedido(id: string): Promise<PedidoPublico>;
+	/** `aceitaPagamentoOnline`: o Mercado Pago está configurado (o pedido diz se dá para pagar no Pix pelo site). */
+	buscarPedido(id: string, aceitaPagamentoOnline?: boolean): Promise<PedidoPublico>;
 }
 
 // ─── Regras do pedido ───────────────────────────────────

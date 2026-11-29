@@ -7,7 +7,7 @@
 /** Com a loja aberta, o PC fala com o site a cada 15 s e manda a foto completa a cada 10 min. */
 export const LIMITE_MINUTOS = 30;
 
-export type Problema = 'PC_SEM_CONTATO' | 'ESTOQUE_PARADO' | 'PEDIDOS_PARADOS';
+export type Problema = 'PC_SEM_CONTATO' | 'ESTOQUE_PARADO' | 'PEDIDOS_PARADOS' | 'PAGAMENTO_PARA_RESOLVER';
 
 export interface EstadoSync {
 	/** Último contato do PC (qualquer rota de sincronização). */
@@ -18,6 +18,8 @@ export interface EstadoSync {
 	pendentes: number;
 	/** O mais antigo deles. */
 	pendenteDesde: Date | null;
+	/** Pagamentos online que precisam da loja: devolução que falhou ou mensalidade que o PDV recusou. */
+	pagamentosParaResolver?: number;
 }
 
 const minutos = (desde: Date | null, agora: number) => (desde ? (agora - desde.getTime()) / 60_000 : Infinity);
@@ -27,6 +29,7 @@ export function problemasDaSincronizacao(e: EstadoSync, agora = Date.now()): Pro
 	if (minutos(e.vistaEm, agora) > LIMITE_MINUTOS) problemas.push('PC_SEM_CONTATO');
 	else if (minutos(e.estoqueEm, agora) > LIMITE_MINUTOS) problemas.push('ESTOQUE_PARADO');
 	if (e.pendentes > 0 && minutos(e.pendenteDesde, agora) > LIMITE_MINUTOS) problemas.push('PEDIDOS_PARADOS');
+	if ((e.pagamentosParaResolver ?? 0) > 0) problemas.push('PAGAMENTO_PARA_RESOLVER');
 	return problemas;
 }
 
@@ -39,6 +42,8 @@ const DESCRICAO: Record<Problema, string> = {
 		'O PC da loja está conectado, mas o site não aceita o estoque dele há mais de 30 minutos (pode ser o relógio do PC atrasado). Enquanto isso, os pedidos no site estão pausados e vão pelo WhatsApp.',
 	PEDIDOS_PARADOS:
 		'Tem pedido do site esperando o PC da loja há mais de 30 minutos. Ele expira em 72 h se a loja não confirmar.',
+	PAGAMENTO_PARA_RESOLVER:
+		'Tem pagamento online para resolver: um Pix que a loja recusou e o site não conseguiu devolver, ou uma mensalidade que o PDV não aceitou. Confira no app do Mercado Pago e na tabela mp_pagamento (motivo).',
 };
 
 const hora = (d: Date | null) =>
@@ -50,6 +55,7 @@ export function mensagemDoAlerta(problemas: Problema[], e: EstadoSync & { versao
 		`Último contato do PC: ${hora(e.vistaEm)}`,
 		`Último estoque aceito: ${hora(e.estoqueEm)}`,
 		`Pedidos esperando o PC: ${e.pendentes}${e.pendenteDesde ? ` (o mais antigo desde ${hora(e.pendenteDesde)})` : ''}`,
+		...(e.pagamentosParaResolver ? [`Pagamentos online para resolver: ${e.pagamentosParaResolver}`] : []),
 		...(versaoSite !== undefined
 			? [`Versão do contrato: PC ${e.versaoPdv ?? 'anterior à 2'}, site ${versaoSite}${e.versaoPdv === versaoSite ? '' : ' (atualize o PDV)'}`]
 			: []),

@@ -18,7 +18,19 @@ describe('contrato com o PDV', () => {
 	});
 
 	it('aceita o ack do PDV', () => {
-		expect(lerResultados(exemplo('ack.json'))?.map((r) => r.status)).toEqual(['APLICADO', 'RECUSADO', 'RECUSADO']);
+		expect(lerResultados(exemplo('ack.json'))?.map((r) => r.status)).toEqual(['APLICADO', 'RECUSADO', 'RECUSADO', 'APLICADO', 'APLICADO', 'RECUSADO']);
+	});
+
+	it('o ack de evento de assinatura vem sem pedido; o de pagamento traz o pedido pago', () => {
+		const r = lerResultados(exemplo('ack.json'))!;
+		expect(r[4]).toEqual({ eventoId: 11, status: 'APLICADO' });
+		expect(r[3]).toMatchObject({ status: 'APLICADO', pedido: { status: 'PAGO', totalPixCentavos: null } });
+	});
+
+	it('planos de assinatura e total no Pix chegam no envio de estoque', () => {
+		const envio = lerEnvioEstoque(exemplo('envio-estoque.json'))!;
+		expect(envio.loja?.planos?.map((p) => p.precoCentavos)).toEqual([6000, 12000, 18000]);
+		expect(envio.pedidos[0].totalPixCentavos).toBe(7545);
 	});
 
 	it('promoção inválida vira null (sem selo) em vez de recusar o envio', () => {

@@ -46,6 +46,7 @@ type LinhaPedido = {
 	motivo: string | null;
 	criado_em: Date;
 	desconto_pix_bp: number | null;
+	total_pix_centavos: number | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -118,7 +119,18 @@ const paraCatalogo = (p: LinhaProduto, demanda: Map<string, number>): ProdutoCat
 	carta: p.carta ?? null,
 });
 
-const publico = (p: LinhaPedido): PedidoPublico => {
+/** Pagar no Pix pelo site: só com a loja já tendo separado o estoque e tempo de sobra até o prazo dela. */
+export const MARGEM_PAGAMENTO_MIN = 35;
+export function pagavelOnline(p: Pick<LinhaPedido, 'status' | 'total_pix_centavos' | 'valido_ate'>, aceita: boolean, agora = Date.now()) {
+	return (
+		aceita &&
+		p.status === 'PAGAMENTO_PENDENTE' &&
+		(p.total_pix_centavos ?? 0) > 0 &&
+		(!p.valido_ate || p.valido_ate.getTime() - agora > MARGEM_PAGAMENTO_MIN * 60_000)
+	);
+}
+
+const publico = (p: LinhaPedido, aceitaPagamentoOnline = false): PedidoPublico => {
 	const vencido = expirouSemConfirmacao(p.status, p.criado_em, PRAZO_CONFIRMACAO_HORAS);
 	return {
 	id: p.id,
@@ -132,6 +144,8 @@ const publico = (p: LinhaPedido): PedidoPublico => {
 	motivo: vencido ? 'A loja não confirmou a tempo' : p.motivo,
 	criadoEm: p.criado_em.toISOString(),
 	descontoPixBp: p.desconto_pix_bp,
+	totalPixCentavos: p.total_pix_centavos,
+	pagavelOnline: !vencido && pagavelOnline(p, aceitaPagamentoOnline),
 	};
 };
 
@@ -239,11 +253,13 @@ class CloudPdv implements PdvClient {
 		});
 	}
 
-	async buscarPedido(id: string): Promise<PedidoPublico> {
+	async buscarPedido(id: string, aceitaPagamentoOnline = false): Promise<PedidoPublico> {
 		if (!UUID.test(id)) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.', 404);
-		const [p] = await sql()<LinhaPedido[]>`SELECT * FROM pdv_pedido WHERE id = ${id}`;
+		const [p] = await sql()<(LinhaPedido & { versao_pdv: number | null })[]>`
+			SELECT p.*, s.versao_pdv FROM pdv_pedido p, pdv_sync s WHERE p.id = ${id} AND s.id = 1`;
 		if (!p) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.', 404);
-		return publico(p);
+		// O PC da loja precisa entender o evento de pagamento (contrato 3) para fechar a venda
+		return publico(p, aceitaPagamentoOnline && (p.versao_pdv ?? 0) >= 3);
 	}
 }
 
@@ -266,9 +282,11 @@ export async function contatoDaLoja(): Promise<{ vistaEm: Date | null; estoqueEm
 export async function estadoDaSincronizacao() {
 	const db = sql();
 	const [s] = await db<
-		{ ultimo_contato_em: Date | null; ultimo_estoque_em: Date | null; alerta_chave: string; versao_pdv: number | null; pendentes: number; pendente_desde: Date | null }[]
+		{ ultimo_contato_em: Date | null; ultimo_estoque_em: Date | null; alerta_chave: string; versao_pdv: number | null; pendentes: number; pendente_desde: Date | null; pagamentos: number }[]
 	>`
-		SELECT s.ultimo_contato_em, s.ultimo_estoque_em, s.alerta_chave, s.versao_pdv, p.pendentes, p.pendente_desde
+		SELECT s.ultimo_contato_em, s.ultimo_estoque_em, s.alerta_chave, s.versao_pdv, p.pendentes, p.pendente_desde,
+			(SELECT count(*)::int FROM mp_pagamento WHERE status = 'ESTORNAR' AND atualizado_em < now() - interval '30 minutes')
+				+ (SELECT count(*)::int FROM pdv_evento WHERE tipo = 'ASSINATURA_PAGA' AND resultado->>'status' = 'RECUSADO' AND aplicado_em > now() - interval '7 days') AS pagamentos
 		FROM pdv_sync s,
 			(SELECT count(*)::int AS pendentes, min(criado_em) AS pendente_desde FROM pdv_evento WHERE aplicado_em IS NULL) p
 		WHERE s.id = 1`;
@@ -279,6 +297,7 @@ export async function estadoDaSincronizacao() {
 		pendenteDesde: s?.pendente_desde ?? null,
 		alertaChave: s?.alerta_chave ?? '',
 		versaoPdv: s?.versao_pdv ?? null,
+		pagamentosParaResolver: s?.pagamentos ?? 0,
 	};
 }
 
@@ -294,6 +313,7 @@ async function atualizarPedido(tx: Tx, p: StatusPedidoSite) {
 	if (!atual || !podeMudarStatus(atual.status, p.status)) return;
 	await tx`
 		UPDATE pdv_pedido SET status = ${p.status}, numero_pdv = ${p.numeroPdv}, valido_ate = ${p.validoAte}, motivo = ${p.motivo ?? null}, atualizado_em = now()
+			${p.totalPixCentavos !== undefined ? tx`, total_pix_centavos = ${p.totalPixCentavos}` : tx``}
 		WHERE id = ${p.pedidoId}`;
 }
 
@@ -342,6 +362,8 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 		}
 		// O preço do PDV é o do cartão; o site mostra o Pix com este desconto (PDV antigo não manda: fica como estava)
 		if (envio.loja?.descontoPixBp !== undefined) await tx`UPDATE pdv_sync SET desconto_pix_bp = ${envio.loja.descontoPixBp} WHERE id = 1`;
+		// Planos de assinatura à venda (PDV antigo não manda: fica como estava)
+		if (envio.loja?.planos !== undefined) await tx`UPDATE pdv_sync SET planos = ${json(envio.loja.planos)} WHERE id = 1`;
 		if (envio.completo) {
 			const ids = envio.itens.map((i) => i.produtoId);
 			await tx`UPDATE pdv_produto SET visivel = false WHERE visivel AND NOT (produto_id = ANY(${ids}))`;
@@ -363,19 +385,42 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 /** Eventos depois do cursor do PDV, em ordem. Inclui os já confirmados: reaplicar não tem efeito no PDV. */
 export async function listarEventos(depois: number, limite: number, versaoPdv: number | null = null) {
 	const db = sql();
-	const eventos = await db<{ id: string; tipo: string; pedido_id: string; payload: Record<string, unknown>; criado_em: Date }[]>`
-		SELECT id, tipo, pedido_id, payload, criado_em FROM pdv_evento WHERE id > ${depois} ORDER BY id LIMIT ${limite}`;
+	const eventos = await db<{ id: string; tipo: string; pedido_id: string | null; membro_id: string | null; payload: Record<string, unknown>; criado_em: Date }[]>`
+		SELECT id, tipo, pedido_id, membro_id, payload, criado_em FROM pdv_evento WHERE id > ${depois} ORDER BY id LIMIT ${limite}`;
 	await db`UPDATE pdv_sync SET ultimo_contato_em = now(), versao_pdv = ${versaoPdv} WHERE id = 1`;
-	return eventos.map((e) => ({ id: Number(e.id), tipo: e.tipo, pedidoId: e.pedido_id, criadoEm: e.criado_em.toISOString(), payload: e.payload }));
+	return eventos.map((e) => ({
+		id: Number(e.id),
+		tipo: e.tipo,
+		...(e.pedido_id ? { pedidoId: e.pedido_id } : {}),
+		...(e.membro_id ? { assinaturaId: e.membro_id } : {}),
+		criadoEm: e.criado_em.toISOString(),
+		payload: e.payload,
+	}));
 }
 
-/** O PDV aplicou (ou recusou) os eventos: atualiza o status que o cliente vê e limpa dados de contato antigos. */
+/**
+ * O PDV aplicou (ou recusou) os eventos: atualiza o status que o cliente vê e limpa dados de contato antigos.
+ * Pagamento de pedido recusado pela loja (já pago, cancelado, valor errado) fica para devolver (ESTORNAR): quem
+ * chama roda `estornarPendentes` depois, fora da transação. Devolve quantos ficaram para devolver.
+ */
 export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv: number | null = null) {
-	await sql().begin(async (tx) => {
+	return sql().begin(async (tx) => {
+		let estornar = 0;
 		for (const r of resultados) {
-			const [antes] = await tx<{ aplicado_em: Date | null }[]>`SELECT aplicado_em FROM pdv_evento WHERE id = ${r.eventoId} FOR UPDATE`;
+			const [antes] = await tx<{ aplicado_em: Date | null; tipo: string }[]>`SELECT aplicado_em, tipo FROM pdv_evento WHERE id = ${r.eventoId} FOR UPDATE`;
 			if (!antes) continue;
 			await tx`UPDATE pdv_evento SET aplicado_em = coalesce(aplicado_em, now()), resultado = ${tx.json(r as unknown as postgres.JSONValue)} WHERE id = ${r.eventoId}`;
+			if (antes.tipo === 'PAGAMENTO_APROVADO' && r.status === 'RECUSADO') {
+				const marcados = await tx`
+					UPDATE mp_pagamento SET status = 'ESTORNAR', motivo = ${`A loja recusou: ${r.motivo}`}, atualizado_em = now()
+					WHERE evento_id = ${r.eventoId} AND status = 'APROVADO'`;
+				estornar += marcados.count;
+				// O cliente vê o que aconteceu com o pedido; se ele já estava pago (pagamento repetido), continua pago
+				if (r.pedido && r.pedido.status !== 'PAGO') {
+					await atualizarPedido(tx, { ...r.pedido, motivo: `Pagamento devolvido: ${r.pedido.motivo ?? r.motivo}`.slice(0, 300) });
+				}
+				continue;
+			}
 			if (r.pedido) await atualizarPedido(tx, r.pedido);
 			// Recusa sem pedido (evento ilegível) só vale na primeira vez: um reenvio antigo não desfaz um pedido confirmado
 			else if (r.status === 'RECUSADO' && !antes.aplicado_em) {
@@ -385,6 +430,7 @@ export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv:
 			}
 		}
 		await tx`UPDATE pdv_sync SET ultimo_contato_em = now(), versao_pdv = ${versaoPdv} WHERE id = 1`;
+		return { estornar };
 	});
 }
 
@@ -410,11 +456,15 @@ export async function manutencao() {
 			WHERE payload ? 'telefoneContato'
 				AND (aplicado_em < now() - interval '1 day'
 					OR EXISTS (SELECT 1 FROM pdv_pedido p WHERE p.id = e.pedido_id AND p.contato_mascarado))`;
+		// Mensalidade do site: CPF e contato só até o PC aplicar (o cadastro do membro continua na tabela membro)
+		const assinaturas = await tx`
+			UPDATE pdv_evento SET payload = payload - 'cliente'
+			WHERE tipo = 'ASSINATURA_PAGA' AND payload ? 'cliente' AND aplicado_em < now() - interval '1 day'`;
 		const limites = await tx`DELETE FROM pdv_limite_ip WHERE janela < now() - interval '1 day'`;
 		const fotos = await tx<{ url: string }[]>`SELECT DISTINCT jsonb_array_elements_text(fotos) AS url FROM pdv_produto WHERE fotos IS NOT NULL`;
 		return {
 			contatosMascarados: pedidos.count,
-			eventosLimpos: eventos.count,
+			eventosLimpos: eventos.count + assinaturas.count,
 			limitesApagados: limites.count,
 			fotosEmUso: new Set(fotos.map((f) => f.url)),
 		};

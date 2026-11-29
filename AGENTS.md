@@ -15,7 +15,7 @@ Vercel. Estrutura, rotas e variáveis: `README.md`.
 ```bash
 pnpm check        # confere a cópia do contrato do PDV + astro check
 pnpm test         # vitest: regras puras (contrato, estoque, Pix, saúde, conteúdo, sacola)
-pnpm test:integracao  # banco em memória (PGlite): pedidos, estoque, faxina e rotas /api
+pnpm test:integracao  # banco em memória (PGlite): pedidos, estoque, pagamentos, assinaturas, faxina e rotas /api
 pnpm build
 vercel env pull .env.local          # banco e Blob de preview: sem isso a /loja fica vazia no dev
 pnpm exec astro dev --background   # dev em segundo plano; `astro dev status|logs|stop`
@@ -38,7 +38,8 @@ alterados, o resultado da validação e placeholders pendentes.
   `src/styles/global.css`). Evite visual genérico de IA.
 - Textos públicos e dados da loja: `docs/brand-content.md`.
 - Peças para redes sociais (não o site): `docs/style-guide.md`.
-- Pedidos, estoque ou rotas `/api/pdv*`: `docs/plano-api-pdv.md` e o protocolo em `docs/API-SITE.md` do PDV.
+- Pedidos, estoque, pagamento online, assinatura de membro ou rotas `/api/pdv*`, `/api/mercadopago`, `/api/membros`:
+  `docs/plano-api-pdv.md` e o protocolo em `docs/API-SITE.md` (e `docs/ASSINATURAS.md`) do PDV.
 
 ## Instruções para agentes
 

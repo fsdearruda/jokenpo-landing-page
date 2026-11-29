@@ -45,7 +45,7 @@ const erroDe = async (p: Promise<unknown>) => {
 
 beforeEach(async () => {
 	const db = sql();
-	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip`;
+	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip CASCADE`;
 	await db`UPDATE pdv_sync SET pdv_seq = 0, eventos_aplicados_ate = 0, ultimo_contato_em = NULL, ultimo_estoque_em = NULL, ultimo_gerado_em = NULL, desconto_pix_bp = NULL, alerta_chave = ''`;
 	seq = 0;
 });

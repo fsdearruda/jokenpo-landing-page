@@ -30,4 +30,8 @@ describe('saúde da sincronização', () => {
 		expect(mensagemDoAlerta([], { ...ok, versaoPdv: 2 }, 2).texto).toMatch(/PC 2, site 2\n/);
 		expect(mensagemDoAlerta([], { ...ok, versaoPdv: null }, 2).texto).toMatch(/PC anterior à 2, site 2 \(atualize o PDV\)/);
 	});
+	it('pagamento online para resolver', () => {
+		expect(problemasDaSincronizacao({ ...ok, pagamentosParaResolver: 1 }, agora)).toEqual(['PAGAMENTO_PARA_RESOLVER']);
+		expect(mensagemDoAlerta(['PAGAMENTO_PARA_RESOLVER'], { ...ok, pagamentosParaResolver: 1 }).texto).toContain('Pagamentos online para resolver: 1');
+	});
 });

@@ -20,7 +20,7 @@ No CI, `pnpm sync:contract --remote` compara com o `main` do PDV (precisa do seg
 
 | Arquivo | Papel |
 |---|---|
-| `db/migrations/*.sql`, `scripts/db-migrate.mjs` | Tabelas `pdv_produto`, `pdv_pedido`, `pdv_evento`, `pdv_sync`, `pdv_limite_ip`. Aplicadas no build da Vercel (`vercel-build`); à mão: `pnpm db:migrate`. Só acrescentar (IF NOT EXISTS), nunca renomear ou apagar |
+| `db/migrations/*.sql`, `scripts/db-migrate.mjs` | Tabelas `pdv_produto`, `pdv_pedido`, `pdv_evento`, `pdv_sync`, `pdv_limite_ip` (e `mp_pagamento`, `membro`: "Pagamento online"). Aplicadas no build da Vercel (`vercel-build`); à mão: `pnpm db:migrate`. Só acrescentar (IF NOT EXISTS), nunca renomear ou apagar |
 | `src/lib/db.ts` | Conexão (`postgres`, sem prepared statements, compatível com o pooler do Neon) |
 | `src/lib/pdv/cloud.ts` | `CloudPdvClient` (catálogo, estoque, criar e buscar pedido) e as operações da sincronização |
 | `src/lib/pdv/estoque.ts` | Regras puras do disponível no site e do selo de promoção (testadas) |
@@ -93,7 +93,8 @@ avisado em `pdv_sync.alerta_chave`. Se o envio falhar, nada é gravado e a próx
 O Vercel Schedules `manutencao-pdv` chama `GET /api/pdv-sync/manutencao` às 4h (America/Fortaleza), com o mesmo
 `CRON_SECRET`. Ele grava como `EXPIRADO` os pedidos que a loja não confirmou em 72 h, mascara contatos (LGPD)
 um dia depois de o pedido encerrar, limpa o limite por IP e apaga do Blob as fotos da pasta do ambiente que
-nenhum produto usa há mais de 7 dias. Antes disso rodava só quando o PC mandava dados; as leituras públicas
+nenhum produto usa há mais de 7 dias. Também tenta de novo as devoluções de Pix que falharam, marca Pix vencidos, manda
+os lembretes do Pix mensal da assinatura e apaga cadastro de assinatura que nunca pagou (30 dias). Antes disso rodava só quando o PC mandava dados; as leituras públicas
 (`/api/pdv/estoque`, `/api/pdv/pedidos/<id>`, vitrine) não gravam mais nada e já tratam o pedido vencido como
 expirado.
 
@@ -120,10 +121,56 @@ não aplicou**, que só existem aqui. Passos, do mais simples ao último recurso
 3. **Pedidos não aplicados se perdem** junto com o banco. O e-mail de saúde avisa quando há pedido esperando o PC há
    mais de 30 min. Se o banco cair nessa hora, confira os pedidos recentes no WhatsApp da loja.
 
+## Pagamento online e assinaturas
+
+Mercado Pago, com a **mesma conta da maquininha Point do PDV** (um saldo, um extrato). O PDV continua sem receber
+conexão: os avisos (webhooks) chegam ao site, que consulta o Mercado Pago e manda o pagamento aprovado ao PC da loja
+como evento. Protocolo e regras do lado do PDV: `docs/API-SITE.md` ("Pagamento no site") e `docs/ASSINATURAS.md` do PDV.
+
+| Arquivo | Papel |
+|---|---|
+| `db/migrations/010_pagamento_online.sql` | `mp_pagamento` (cada cobrança), `membro` (assinaturas feitas no site), `pdv_pedido.total_pix_centavos`, `pdv_sync.planos` |
+| `src/lib/mp/regras.ts`, `src/lib/mp/cliente.ts` | Regras puras (order, assinatura do aviso, referência externa) e chamadas ao Mercado Pago |
+| `src/lib/pagamentos.ts` | Pix do pedido, aprovação (aviso ou consulta), assinatura no cartão, cancelamento, devoluções |
+| `src/lib/assinaturas.ts`, `src/lib/membros.ts` | Cadastro, link "minha assinatura", Pix mensal, lembretes; regras puras (CPF, mensalidade) |
+| `src/pages/api/pdv/pedidos/[id]/pix.ts` | Gerar e acompanhar o Pix do pedido (sacola) |
+| `src/pages/api/mercadopago/webhook.ts` | Avisos do Mercado Pago |
+| `src/pages/api/membros/*`, `src/pages/membros/*` | Assinatura: cadastro, Pix da mensalidade, cancelamento e as páginas |
+
+**Pedido.** Depois que a loja separa (pedido com `total_pix_centavos`), a sacola oferece o Pix enquanto faltar mais de
+35 min para o prazo de 48 h. O e-mail é pedido porque o Mercado Pago exige (o comprovante vai para ele). O Pix vale
+30 min; a sacola consulta a cada 5 s e a rota consulta o Mercado Pago se ninguém consultou há 20 s, então um aviso
+perdido não trava o cliente. Aprovado: evento `PAGAMENTO_APROVADO` e o pedido já aparece pago. Se a loja recusar (já
+pago, cancelado, valor errado), o ack marca `ESTORNAR` e o site devolve o Pix na hora (ou na faxina diária).
+
+**Assinatura.** `/membros` mostra os planos que o PDV manda (`pdv_sync.planos`) e só aceita cadastro com o PC no
+contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
+- Cartão: o site cria uma assinatura sem plano (`/preapproval`, `pending`) e leva o cliente ao checkout do Mercado Pago.
+  Cada cobrança aprovada (`subscription_authorized_payment`, conferida em `/v1/payments`) vira `ASSINATURA_PAGA`.
+- Pix mensal: o membro gera o Pix em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
+  (conferido em 28/11/2026), então 5 dias antes de vencer a faxina manda e-mail com o link do Pix seguinte.
+- O link "minha assinatura" vai por e-mail (`?id=&t=`); no banco fica só o hash do segredo, e cada e-mail novo troca o
+  link. Cancelar é pelo mesmo link (cartão: cancela no Mercado Pago primeiro).
+- LGPD: o site guarda nome, CPF, e-mail e WhatsApp de quem assina (para cobrar e avisar). Cadastro que nunca pagou é
+  apagado depois de 30 dias.
+
+**Configurar (uma vez, conta do CNPJ):**
+1. mercadopago.com.br/developers → Suas integrações → a aplicação da loja (a mesma da maquininha) → Credenciais de
+   produção → Access Token em `MP_ACCESS_TOKEN` na Vercel (Production; Preview só com credencial de teste).
+2. Webhooks → Configurar notificações → modo produção: URL `https://jokenpo.cards/api/mercadopago/webhook`, eventos
+   **Order (Mercado Pago)** e **Planos e assinaturas**. Copie a assinatura secreta para `MP_WEBHOOK_SECRET`.
+3. Pix: a conta precisa de chave Pix cadastrada no Mercado Pago.
+4. Teste real de R$ 1 antes de divulgar: um pedido pago no Pix (confira a comanda fechada sozinha no PDV) e uma
+   assinatura no cartão (cancele e estorne pelo app depois).
+
+**Alertas.** O e-mail de saúde inclui pagamento para resolver: Pix que a loja recusou e o site não conseguiu devolver
+em 30 min, ou mensalidade que o PDV recusou.
+
 ## Robôs
 
-`POST /api/pdv/pedidos` passa pelo Vercel BotID (nível Basic, grátis): a sacola chama `initBotId` só quando o
-pedido no site está ligado, e a rota responde `ACESSO_NEGADO` (403) para robô. Se o serviço falhar, a venda
+`POST /api/pdv/pedidos` e `POST /api/membros` passam pelo Vercel BotID (nível Basic, grátis): a sacola chama `initBotId`
+só quando o pedido no site está ligado (a página `/membros`, quando a assinatura está aberta), e a rota responde
+`ACESSO_NEGADO` (403) para robô. Se o serviço falhar, a venda
 segue (o limite por IP e por telefone continua). Em dev e fora da Vercel o BotID responde humano.
 
 ## Pendências conhecidas

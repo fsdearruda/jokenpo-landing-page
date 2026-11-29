@@ -31,6 +31,24 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 						<h3 class="order-title" id="order-title" tabindex="-1">Pedido #<span data-role="order-number"></span></h3>
 						<p class="order-state" data-role="order-state" data-state="AGUARDANDO_CONFIRMACAO" role="status"></p>
 						<ul class="order-items" data-role="order-items" role="list"></ul>
+						<div class="order-pix" data-role="order-pix" hidden>
+							<form class="pix-form" data-role="pix-form" novalidate>
+								<p class="pix-lead">Pague agora no Pix: <strong class="pix-total" data-role="pix-total"></strong></p>
+								<div class="field">
+									<label for="pix-email">Seu e-mail <small>(o Mercado Pago manda o comprovante)</small></label>
+									<input id="pix-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required />
+								</div>
+								<p class="order-error" id="pix-error" data-role="pix-error" role="alert" hidden></p>
+								<button type="submit" class="button button-yellow cart-cta" data-role="pix-submit">Gerar Pix</button>
+							</form>
+							<div class="pix-code" data-role="pix-code" hidden>
+								<img class="pix-qr" data-role="pix-qr" width="200" height="200" alt="QR code do Pix deste pedido" />
+								<label class="pix-copy-label" for="pix-copia">Pix copia e cola</label>
+								<input class="pix-copy-input" id="pix-copia" data-role="pix-copia" readonly />
+								<button type="button" class="button button-yellow cart-cta" data-role="pix-copy">Copiar código</button>
+								<p class="pix-status" data-role="pix-status" role="status" aria-live="polite"></p>
+							</div>
+						</div>
 						<a
 							class="button button-pink cart-cta"
 							data-role="order-whatsapp"
@@ -481,6 +499,75 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 	.order-items .order-total {
 		margin-block-start: 0.25rem;
 		font-weight: 700;
+	}
+
+	/* Pix pelo site (Mercado Pago): aparece com o pedido separado pela loja */
+	.order-pix,
+	.pix-form,
+	.pix-code {
+		display: grid;
+		gap: 0.625rem;
+	}
+
+	.pix-lead {
+		margin: 0;
+		font-size: 0.875rem;
+		font-weight: 600;
+	}
+
+	.pix-total {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.field label small {
+		font-weight: 400;
+	}
+
+	.pix-qr {
+		justify-self: center;
+		inline-size: min(200px, 100%);
+		block-size: auto;
+		aspect-ratio: 1;
+		border: 2px solid var(--ink);
+		border-radius: 10px;
+		background: var(--white);
+		image-rendering: pixelated;
+	}
+
+	.pix-copy-label {
+		font-size: 0.8125rem;
+		font-weight: 700;
+	}
+
+	.pix-copy-input {
+		inline-size: 100%;
+		min-block-size: 44px;
+		padding: 0.5rem 0.75rem;
+		border: 2px solid var(--ink);
+		border-radius: 10px;
+		background: var(--white);
+		color: var(--ink);
+		font: inherit;
+		font-size: 1rem;
+		text-overflow: ellipsis;
+	}
+
+	.pix-copy-input:focus-visible {
+		outline: 3px solid var(--cyan);
+		outline-offset: 2px;
+	}
+
+	.pix-status {
+		margin: 0;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		line-height: 1.45;
+	}
+
+	.order-pix[hidden],
+	.pix-form[hidden],
+	.pix-code[hidden] {
+		display: none;
 	}
 
 	.order-status[hidden],
