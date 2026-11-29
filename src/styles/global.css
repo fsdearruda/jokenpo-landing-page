@@ -225,12 +225,6 @@ p {
 	background: var(--pink);
 }
 
-.button-outline {
-	border: 2px solid var(--white);
-	background: transparent;
-	color: var(--white);
-}
-
 /* Seções */
 .section {
 	max-width: 1176px;
@@ -243,8 +237,7 @@ p {
 		outline: 3px solid Highlight;
 		outline-offset: 3px;
 	}
-	.button,
-	.button-outline {
+	.button {
 		border-color: ButtonText;
 	}
 	/* Filtros e miniaturas marcam o ativo só pela cor de fundo, que o modo de alto contraste apaga */
