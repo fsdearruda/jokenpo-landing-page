@@ -9,6 +9,13 @@ import { regrasPagamento } from '../../lib/vitrine';
 // Página de um produto da vitrine (/loja/<slug>). O slug, o conteúdo, o preço e o estoque vêm do PDV.
 export const prerender = false;
 
+// Loja desligada no CMS (`shop.enabled`): volta para a página inicial, sem consultar o banco.
+// Redirecionamento temporário: ao religar, o endereço volta a valer.
+if (!siteData.shop.enabled) {
+	Astro.response.headers.set('Cache-Control', 'public, max-age=0, s-maxage=60');
+	return Astro.redirect('/', 307);
+}
+
 const slug = Astro.params.slug ?? '';
 const pdv = getPdv();
 let produto: Awaited<ReturnType<typeof pdv.buscarPorSlug>> = null;

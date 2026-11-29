@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { site } from '../../lib/content';
 import { sql } from '../../lib/db';
 import { receberEstoque } from '../../lib/pdv/cloud';
 import { POST as criarPedido } from './pdv/pedidos/index';
@@ -14,6 +15,8 @@ const post = (body: unknown, tipo = 'application/json') =>
 const agendador = (path: string, auth?: string) => new Request(`http://localhost${path}`, { headers: auth ? { authorization: auth } : {} });
 
 beforeEach(async () => {
+	// A loja começa desligada no site.json; os testes de pedido ligam
+	site.shop.enabled = true;
 	const db = sql();
 	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip`;
 	await db`UPDATE pdv_sync SET pdv_seq = 0, eventos_aplicados_ate = 0, ultimo_contato_em = NULL, ultimo_estoque_em = NULL, alerta_chave = ''`;
@@ -55,6 +58,13 @@ describe('POST /api/pdv/pedidos', () => {
 		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 4 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000' })));
 		expect(r.status).toBe(409);
 		expect((await r.json()).erro).toMatchObject({ codigo: 'ESTOQUE_INSUFICIENTE', detalhes: [{ produtoId: 'p1', disponivel: 3 }] });
+	});
+
+	it('recusa pedido com a loja desligada no CMS', async () => {
+		site.shop.enabled = false;
+		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000' })));
+		expect(r.status).toBe(503);
+		expect((await r.json()).erro.codigo).toBe('LOJA_OFFLINE');
 	});
 });
 

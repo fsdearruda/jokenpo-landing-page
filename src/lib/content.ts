@@ -116,6 +116,8 @@ export const siteSchema = z.object({
 		}),
 	),
 	shop: z.object({
+		/** Liga a /loja, as páginas de produto, os links para ela e os pedidos no site. */
+		enabled: z.boolean(),
 		seoTitle: texto,
 		seoDescription: texto,
 		titleLine: texto,

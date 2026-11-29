@@ -441,6 +441,11 @@ collections:
             widget: object
             collapsed: false
             fields:
+              - label: Loja no Ar
+                name: enabled
+                widget: boolean
+                default: false
+                hint: "Ligado: a página /loja, as páginas de produto e o link Loja do menu aparecem no site, e o site aceita pedidos. Desligado: tudo isso some (inclusive banners com link para a /loja) e quem abrir /loja volta para a página inicial."
               - label: Título da Página (SEO)
                 name: seoTitle
                 widget: string

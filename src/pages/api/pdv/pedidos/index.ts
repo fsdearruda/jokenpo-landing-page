@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { checkBotId } from 'botid/server';
 import { handle, json, pedidosNoSite, readJson, type CriarPedidoInput } from '../../../../lib/pdv';
 import { dentroDoLimite, hashIp } from '../../../../lib/pdv/limite';
+import { site } from '../../../../lib/content';
 
 export const prerender = false;
 
@@ -17,7 +18,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 	} catch {
 		/* adaptador sem IP do cliente */
 	}
-	if (!pedidosNoSite) {
+	// Loja desligada no CMS (`shop.enabled`) também não aceita pedido por aqui
+	if (!pedidosNoSite || !site.shop.enabled) {
 		return json({ erro: { codigo: 'LOJA_OFFLINE', mensagem: 'Os pedidos estão indo pelo WhatsApp agora. Manda por lá que a gente separa.' } }, 503);
 	}
 	// Robô criando pedido com telefone aleatório seguraria o estoque da loja por horas

@@ -67,9 +67,13 @@ const today = () => new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().slic
 /** Banner agendado para começar depois de hoje: vai oculto e o navegador mostra no dia. */
 export const isUpcoming = (banner: Banner) => Boolean(banner.startDate && banner.startDate.slice(0, 10) > today());
 
+/** Link para a /loja ou um produto dela (relativo ou com o domínio do site). */
+const apontaParaLoja = (link?: string) => Boolean(link && /^(https?:\/\/[^/]+)?\/loja(\/|[?#]|$)/.test(link.trim()));
+
 /**
  * Banners ligados para o local, ainda no período e com ao menos uma foto. As datas também
  * são checadas no navegador, para o banner aparecer e sumir sem um novo build.
+ * Com a loja desligada no CMS, some também quem leva para ela.
  */
 export const activeBanners = (placement: BannerPlacement, shapes?: BannerShape[]): Banner[] => {
 	const now = today();
@@ -78,6 +82,7 @@ export const activeBanners = (placement: BannerPlacement, shapes?: BannerShape[]
 			banner.active &&
 			banner.placement?.includes(placement) &&
 			banner.slides?.length > 0 &&
+			(siteData.shop.enabled || !apontaParaLoja(banner.link)) &&
 			(!banner.endDate || banner.endDate.slice(0, 10) >= now) &&
 			(!shapes || shapes.includes(bannerFrame(banner).shape)),
 	);
