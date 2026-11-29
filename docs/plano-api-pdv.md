@@ -140,7 +140,9 @@ como evento. Protocolo e regras do lado do PDV: `docs/API-SITE.md` ("Pagamento n
 **Pedido.** Depois que a loja separa (pedido com `total_pix_centavos`), a sacola oferece o Pix enquanto faltar mais de
 35 min para o prazo de 48 h. O e-mail é pedido porque o Mercado Pago exige (o comprovante vai para ele). O Pix vale
 30 min; a sacola consulta a cada 5 s e a rota consulta o Mercado Pago se ninguém consultou há 20 s, então um aviso
-perdido não trava o cliente. Aprovado: evento `PAGAMENTO_APROVADO` e o pedido já aparece pago. Se a loja recusar (já
+perdido não trava o cliente. Se o cliente fechou a página, a checagem de saúde (de hora em hora) e a faxina conferem no
+Mercado Pago todo Pix pendente vencido antes de dar por perdido (`conciliarPixVencidos`). Gerar um Pix novo cancela o
+anterior no Mercado Pago, e o pedido que a loja cancelou não devolve mais o Pix aberto. Aprovado: evento `PAGAMENTO_APROVADO` e o pedido já aparece pago. Se a loja recusar (já
 pago, cancelado, valor errado), o ack marca `ESTORNAR` e o site devolve o Pix na hora (ou na faxina diária).
 
 **Assinatura.** `/membros` mostra os planos que o PDV manda (`pdv_sync.planos`) e só aceita cadastro com o PC no
@@ -150,7 +152,9 @@ contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
 - Pix mensal: o membro gera o Pix em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
   (conferido em 28/11/2026), então 5 dias antes de vencer a faxina manda e-mail com o link do Pix seguinte.
 - O link "minha assinatura" vai por e-mail (`?id=&t=`); no banco fica só o hash do segredo, e cada e-mail novo troca o
-  link. Cancelar é pelo mesmo link (cartão: cancela no Mercado Pago primeiro).
+  link. Cancelar é pelo mesmo link (cartão: cancela no Mercado Pago primeiro). Assinatura cancelada no balcão do PDV
+  chega no envio de estoque (`assinaturasCanceladas`) e para de ser cobrada e lembrada aqui. Cadastro novo com o mesmo CPF
+  substitui o que não chegou a pagar.
 - LGPD: o site guarda nome, CPF, e-mail e WhatsApp de quem assina (para cobrar e avisar). Cadastro que nunca pagou é
   apagado depois de 30 dias.
 

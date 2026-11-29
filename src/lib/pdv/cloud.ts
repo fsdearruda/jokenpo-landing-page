@@ -364,6 +364,12 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 		if (envio.loja?.descontoPixBp !== undefined) await tx`UPDATE pdv_sync SET desconto_pix_bp = ${envio.loja.descontoPixBp} WHERE id = 1`;
 		// Planos de assinatura à venda (PDV antigo não manda: fica como estava)
 		if (envio.loja?.planos !== undefined) await tx`UPDATE pdv_sync SET planos = ${json(envio.loja.planos)} WHERE id = 1`;
+		// Assinatura do site cancelada no balcão: para de cobrar e de lembrar aqui (o cartão o PDV já cancelou no Mercado Pago)
+		if (envio.assinaturasCanceladas?.length) {
+			await tx`
+				UPDATE membro SET status = 'CANCELADA', mp_link = NULL, atualizado_em = now()
+				WHERE id = ANY(${envio.assinaturasCanceladas}::uuid[]) AND status = 'ATIVA'`;
+		}
 		if (envio.completo) {
 			const ids = envio.itens.map((i) => i.produtoId);
 			await tx`UPDATE pdv_produto SET visivel = false WHERE visivel AND NOT (produto_id = ANY(${ids}))`;
@@ -398,6 +404,15 @@ export async function listarEventos(depois: number, limite: number, versaoPdv: n
 	}));
 }
 
+/** Por que a loja recusou um pagamento do site, em texto para o cliente (códigos de aplicarPagamentoSite no PDV). */
+const MOTIVO_RECUSA: Record<string, string> = {
+	JA_PAGO: 'o pedido já estava pago',
+	PEDIDO_ENCERRADO: 'o pedido já tinha sido encerrado',
+	PAGAMENTO_EM_ANDAMENTO_NA_LOJA: 'a loja já estava recebendo este pedido no balcão',
+	VALOR_DIVERGENTE: 'o valor não bateu com o pedido',
+	PEDIDO_NAO_ENCONTRADO: 'a loja não achou o pedido',
+};
+
 /**
  * O PDV aplicou (ou recusou) os eventos: atualiza o status que o cliente vê e limpa dados de contato antigos.
  * Pagamento de pedido recusado pela loja (já pago, cancelado, valor errado) fica para devolver (ESTORNAR): quem
@@ -415,9 +430,14 @@ export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv:
 					UPDATE mp_pagamento SET status = 'ESTORNAR', motivo = ${`A loja recusou: ${r.motivo}`}, atualizado_em = now()
 					WHERE evento_id = ${r.eventoId} AND status = 'APROVADO'`;
 				estornar += marcados.count;
-				// O cliente vê o que aconteceu com o pedido; se ele já estava pago (pagamento repetido), continua pago
+				// O "pago" daqui foi otimista (gravado na aprovação): a situação do PDV vale, mesmo voltando para
+				// "pagamento pendente" (ex.: a loja já recebia na comanda). Pagamento repetido: continua pago.
 				if (r.pedido && r.pedido.status !== 'PAGO') {
-					await atualizarPedido(tx, { ...r.pedido, motivo: `Pagamento devolvido: ${r.pedido.motivo ?? r.motivo}`.slice(0, 300) });
+					await tx`
+						UPDATE pdv_pedido SET status = ${r.pedido.status}, numero_pdv = ${r.pedido.numeroPdv}, valido_ate = ${r.pedido.validoAte},
+							motivo = ${`Pagamento devolvido: ${r.pedido.motivo ?? MOTIVO_RECUSA[r.motivo.split(':')[0]] ?? 'a loja não conseguiu fechar a venda'}`.slice(0, 300)},
+							total_pix_centavos = ${r.pedido.totalPixCentavos ?? null}, atualizado_em = now()
+						WHERE id = ${r.pedido.pedidoId} AND status IN ('PAGAMENTO_PENDENTE', 'PAGO')`;
 				}
 				continue;
 			}

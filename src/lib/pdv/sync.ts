@@ -202,6 +202,11 @@ export interface EnvioEstoque {
   pedidos: StatusPedidoSite[];
   /** Regras da loja para o site. Ausente (PDV antigo) = o site mantém o que tinha. */
   loja?: LojaFoto;
+  /**
+   * Assinaturas feitas no site (id de lá) que a loja cancelou no PDV: o site para de cobrar e de lembrar.
+   * Ausente = nada a avisar.
+   */
+  assinaturasCanceladas?: string[];
 }
 
 /**
@@ -451,7 +456,16 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
     if (planos === null) return null;
     loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}) };
   }
-  return { pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos, ...(loja ? { loja } : {}) };
+  let assinaturasCanceladas: string[] | undefined;
+  if (e.assinaturasCanceladas !== undefined) {
+    if (!Array.isArray(e.assinaturasCanceladas) || e.assinaturasCanceladas.length > 1_000) return null;
+    if (!e.assinaturasCanceladas.every((id) => typeof id === "string" && UUID.test(id))) return null;
+    assinaturasCanceladas = e.assinaturasCanceladas as string[];
+  }
+  return {
+    pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos,
+    ...(loja ? { loja } : {}), ...(assinaturasCanceladas ? { assinaturasCanceladas } : {}),
+  };
 }
 
 /** Confere a lista de planos do envio. null = inválida. */

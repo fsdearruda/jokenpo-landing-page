@@ -146,5 +146,8 @@
         "descontoBp": 500
       }
     ]
-  }
+  },
+  "assinaturasCanceladas": [
+    "5b1d2c3e-0000-4000-8000-000000000003"
+  ]
 }

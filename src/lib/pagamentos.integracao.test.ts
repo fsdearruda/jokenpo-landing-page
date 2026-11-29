@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from './db';
 import { assinar, cancelarPeloLink, faxinaDasAssinaturas, membroPeloLink, pixDaMensalidade } from './assinaturas';
-import { estornarPendentes, pixDoPedido, processarCobrancaMp } from './pagamentos';
+import { conciliarPixVencidos, estornarPendentes, pixDoPedido, processarCobrancaMp } from './pagamentos';
 import { cloudPdv, confirmarEventos, estadoDaSincronizacao, listarEventos, receberEstoque } from './pdv/cloud';
 import type { EnvioEstoque, PlanoFoto } from './pdv/sync';
 import { POST as webhook } from '../pages/api/mercadopago/webhook';
@@ -44,13 +44,19 @@ const fetchFalso = vi.fn(async (entrada: string | URL | Request, init?: RequestI
 		orders.set(id, o);
 		return resposta(o, 201);
 	}
-	const order = /^\/v1\/orders\/([^/]+)(\/refund)?$/.exec(url.pathname);
+	const order = /^\/v1\/orders\/([^/]+)(\/refund|\/cancel)?$/.exec(url.pathname);
 	if (order) {
 		const o = orders.get(order[1]);
 		if (!o) return resposta({ message: 'not found' }, 404);
-		if (order[2]) {
+		if (order[2] === '/refund') {
+			if (o.status === 'refunded') return resposta({ errors: [{ code: 'order_already_refunded' }] }, 409);
 			o.status = 'refunded';
 			return resposta(o, 201);
+		}
+		if (order[2] === '/cancel') {
+			if (o.status !== 'action_required') return resposta({ errors: [{ code: 'cannot_cancel_order' }] }, 409);
+			o.status = 'canceled';
+			return resposta(o);
 		}
 		return resposta(o);
 	}
@@ -167,6 +173,60 @@ describe('Pix do pedido', () => {
 		expect(linha.status).toBe('ESTORNADO');
 	});
 
+	it('Pix pago sem aviso (cliente fechou a página) é conciliado depois de vencer', async () => {
+		const p = await pedidoSeparado();
+		await pixDoPedido(p.id, 'ana@exemplo.com');
+		pagarOrder('ORD1');
+		await sql()`UPDATE mp_pagamento SET expira_em = now() - interval '10 minutes'`;
+		expect(await conciliarPixVencidos()).toEqual({ conferidos: 1, aprovados: 1 });
+		expect((await cloudPdv.buscarPedido(p.id, true)).status).toBe('PAGO');
+		expect((await listarEventos(0, 50, 3)).filter((e) => e.tipo === 'PAGAMENTO_APROVADO')).toHaveLength(1);
+		expect(await conciliarPixVencidos()).toEqual({ conferidos: 0, aprovados: 0 });
+	});
+
+	it('pedido que a loja cancelou não devolve o Pix ainda aberto', async () => {
+		const p = await pedidoSeparado();
+		await pixDoPedido(p.id, 'ana@exemplo.com');
+		await receberEstoque(envio({ pedidos: [{ pedidoId: p.id, numeroPdv: 31, status: 'CANCELADO', validoAte: null, motivo: 'Desistiu' }] }), 3);
+		await expect(pixDoPedido(p.id, 'ana@exemplo.com')).rejects.toThrow(/não está esperando pagamento/);
+	});
+
+	it('Pix vencendo é cancelado no Mercado Pago antes de gerar outro', async () => {
+		const p = await pedidoSeparado();
+		await pixDoPedido(p.id, 'ana@exemplo.com');
+		await sql()`UPDATE mp_pagamento SET expira_em = now() + interval '1 minute'`;
+		expect(await pixDoPedido(p.id, 'ana@exemplo.com')).toMatchObject({ qrCode: 'pix-ORD2' });
+		expect(orders.get('ORD1')?.status).toBe('canceled');
+		const linhas = await sql()`SELECT status FROM mp_pagamento ORDER BY criado_em`;
+		expect(linhas.map((l) => l.status)).toEqual(['EXPIRADO', 'PENDENTE']);
+	});
+
+	it('loja já recebendo na comanda: o pedido volta a esperar pagamento (sem Pix online) e o Pix é devolvido', async () => {
+		const p = await pedidoSeparado();
+		await pixDoPedido(p.id, 'ana@exemplo.com');
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+		expect((await cloudPdv.buscarPedido(p.id, true)).status).toBe('PAGO');
+		const ev = (await listarEventos(0, 50, 3)).find((e) => e.tipo === 'PAGAMENTO_APROVADO')!;
+		const validoAte = new Date(Date.now() + 40 * 3_600_000).toISOString();
+		await confirmarEventos([
+			{ eventoId: ev.id, status: 'RECUSADO', motivo: 'PAGAMENTO_EM_ANDAMENTO_NA_LOJA', pedido: { pedidoId: p.id, numeroPdv: 31, status: 'PAGAMENTO_PENDENTE', validoAte, motivo: null, totalPixCentavos: null } },
+		], 3);
+		const pedido = await cloudPdv.buscarPedido(p.id, true);
+		expect(pedido).toMatchObject({ status: 'PAGAMENTO_PENDENTE', pagavelOnline: false, motivo: 'Pagamento devolvido: a loja já estava recebendo este pedido no balcão' });
+		expect(await estornarPendentes()).toEqual({ estornados: 1, falhas: 0 });
+	});
+
+	it('devolução feita antes mas não gravada (409 do Mercado Pago) conta como devolvida', async () => {
+		const p = await pedidoSeparado();
+		await pixDoPedido(p.id, 'ana@exemplo.com');
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+		orders.get('ORD1')!.status = 'refunded';
+		await sql()`UPDATE mp_pagamento SET status = 'ESTORNAR'`;
+		expect(await estornarPendentes()).toEqual({ estornados: 1, falhas: 0 });
+	});
+
 	it('com a assinatura secreta configurada, aviso sem assinatura válida é recusado', async () => {
 		process.env.MP_WEBHOOK_SECRET = 'segredo';
 		expect((await avisoOrder('ORD1')).status).toBe(401);
@@ -245,6 +305,46 @@ describe('assinatura pelo site', () => {
 		} as never);
 		expect(await aviso.json()).toMatchObject({ resultado: 'CANCELADA' });
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_CANCELADA')).toBe(true);
+	});
+
+	it('cadastro novo com o mesmo CPF substitui o que não pagou', async () => {
+		const r1 = await assinar(dados);
+		const l1 = linkDe(r1);
+		await pixDaMensalidade(l1.searchParams.get('id')!, l1.searchParams.get('t')!);
+		await assinar({ ...dados, nivel: 3 });
+		const linhas = await sql()`SELECT nivel, status FROM membro ORDER BY criado_em`;
+		expect(linhas.map((l) => `${l.nivel}:${l.status}`)).toEqual(['2:CANCELADA', '3:PENDENTE']);
+		expect(orders.get('ORD1')?.status).toBe('canceled'); // o Pix do cadastro antigo não fica pagável
+		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_CANCELADA')).toBe(false); // nunca chegou ao PDV
+	});
+
+	it('e-mail fora do ar não troca o link de quem já é membro', async () => {
+		const r = await assinar(dados);
+		const link = linkDe(r);
+		await pixDaMensalidade(link.searchParams.get('id')!, link.searchParams.get('t')!);
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+		delete process.env.RESEND_API_KEY;
+		try {
+			await expect(assinar(dados)).rejects.toThrow();
+		} finally {
+			process.env.RESEND_API_KEY = 're_teste';
+		}
+		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).not.toBeNull();
+	});
+
+	it('assinatura do site cancelada no balcão do PDV para de ser cobrada aqui', async () => {
+		const r = await assinar(dados);
+		const link = linkDe(r);
+		const [id, t] = [link.searchParams.get('id')!, link.searchParams.get('t')!];
+		await pixDaMensalidade(id, t);
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+		await receberEstoque(envio({ assinaturasCanceladas: [id] }), 3);
+		expect((await membroPeloLink(id, t))?.status).toBe('CANCELADA');
+		await sql()`UPDATE membro SET pago_ate = now() + interval '3 days'`;
+		expect((await faxinaDasAssinaturas()).lembretes).toBe(0);
+		await expect(pixDaMensalidade(id, t)).rejects.toThrow(/cancelada/);
 	});
 
 	it('mensalidade recusada pelo PDV vira alerta de saúde', async () => {

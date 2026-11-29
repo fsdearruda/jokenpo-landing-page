@@ -392,7 +392,9 @@ if (root) {
 		AGUARDANDO_CONFIRMACAO: () =>
 			'Recebido! A loja confere o estoque assim que o sistema da loja estiver ligado e as unidades ficam guardadas pra você enquanto isso.',
 		PAGAMENTO_PENDENTE: (o) =>
-			o.pagavelOnline
+			o.motivo?.startsWith('Pagamento devolvido')
+				? `${o.motivo}. O Pix volta para a sua conta em instantes. Combine o pagamento no WhatsApp até ${deadline(o.validoAte)}.`
+				: o.pagavelOnline
 				? `Separado! Pague no Pix aqui mesmo (ou combine no WhatsApp) até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`
 				: `Separado! Pague por Pix no WhatsApp até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`,
 		PAGO: () => 'Pagamento recebido. É só passar na loja 24 pra retirar.',

@@ -3,6 +3,7 @@ import { chamadaDoAgendador } from '../../../lib/cron';
 import { enviarEmail } from '../../../lib/email';
 import { json } from '../../../lib/pdv';
 import { estadoDaSincronizacao, registrarAlerta } from '../../../lib/pdv/cloud';
+import { conciliarPixVencidos, estornarPendentes } from '../../../lib/pagamentos';
 import { chaveDoAlerta, mensagemDoAlerta, problemasDaSincronizacao } from '../../../lib/pdv/saude';
 import { VERSAO_CONTRATO } from '../../../lib/pdv/sync';
 
@@ -16,6 +17,9 @@ export const prerender = false;
 export const GET: APIRoute = async ({ request }) => {
 	if (!chamadaDoAgendador(request)) return json({ erro: { codigo: 'NAO_AUTORIZADO' } }, 401);
 	try {
+		// De hora em hora: Pix pago cujo aviso se perdeu (cliente já fora da página) e devolução que falhou
+		await conciliarPixVencidos().catch(() => null);
+		await estornarPendentes().catch(() => null);
 		const estado = await estadoDaSincronizacao();
 		const problemas = problemasDaSincronizacao(estado);
 		const chave = chaveDoAlerta(problemas);

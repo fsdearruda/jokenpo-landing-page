@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import { sql } from './db';
 import { novoPagoAte } from './membros';
-import { buscarAssinatura, buscarCobranca, buscarOrder, buscarPagamento, criarPix, estornarOrder, mercadoPagoConfigurado } from './mp/cliente';
+import { buscarAssinatura, buscarCobranca, buscarOrder, buscarPagamento, cancelarOrder, criarPix, ErroMercadoPago, estornarOrder, mercadoPagoConfigurado } from './mp/cliente';
 import { orderEncerrada, orderPaga, type OrderMp } from './mp/regras';
 import { MARGEM_PAGAMENTO_MIN, pagavelOnline } from './pdv/cloud';
 import { PdvError } from './pdv/types';
@@ -44,6 +44,7 @@ type LinhaPagamento = {
 	qr_code_base64: string | null;
 	ticket_url: string | null;
 	expira_em: Date | null;
+	aprovado_em: Date | null;
 	consultado_em: Date | null;
 	criado_em: Date;
 };
@@ -78,6 +79,43 @@ async function pixAberto(tx: Tx, alvo: { pedidoId?: string; membroId?: string })
 	return p ?? null;
 }
 
+/** Cancela no Mercado Pago os Pix ainda pendentes (vencendo) antes de gerar outro. Falha não impede o novo. */
+export async function cancelarPixAntigos(tx: Tx, alvo: { pedidoId?: string; membroId?: string }) {
+	const antigos = alvo.pedidoId
+		? await tx<{ id: string; mp_order_id: string }[]>`SELECT id, mp_order_id FROM mp_pagamento WHERE pedido_id = ${alvo.pedidoId} AND status = 'PENDENTE' AND mp_order_id IS NOT NULL`
+		: await tx<{ id: string; mp_order_id: string }[]>`SELECT id, mp_order_id FROM mp_pagamento WHERE membro_id = ${alvo.membroId!} AND status = 'PENDENTE' AND mp_order_id IS NOT NULL`;
+	for (const a of antigos) {
+		try {
+			await cancelarOrder(a.mp_order_id);
+			await tx`UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now() WHERE id = ${a.id}`;
+		} catch (error) {
+			// já pago ou já vencido no Mercado Pago: a conciliação resolve
+			console.error('[pagamentos] não deu para cancelar o Pix antigo', a.mp_order_id, error instanceof Error ? error.message : error);
+		}
+	}
+}
+
+/**
+ * Pix pendente que já venceu: consulta o Mercado Pago antes de dar por perdido. Cobre o aviso (webhook) que não
+ * chegou com o cliente já fora da página: pago vira aprovado, vencido vira expirado. Roda na faxina e na saúde.
+ */
+export async function conciliarPixVencidos(limite = 30) {
+	if (!mercadoPagoConfigurado()) return { conferidos: 0, aprovados: 0 };
+	const pendentes = await sql()<{ mp_order_id: string }[]>`
+		SELECT mp_order_id FROM mp_pagamento
+		WHERE status = 'PENDENTE' AND mp_order_id IS NOT NULL AND expira_em < now() - interval '5 minutes'
+		ORDER BY expira_em LIMIT ${limite}`;
+	let aprovados = 0;
+	for (const p of pendentes) {
+		try {
+			if ((await processarOrder(await buscarOrder(p.mp_order_id))) === 'APROVADO') aprovados++;
+		} catch (error) {
+			console.error('[pagamentos] conciliação falhou', p.mp_order_id, error instanceof Error ? error.message : error);
+		}
+	}
+	return { conferidos: pendentes.length, aprovados };
+}
+
 // ─── Pix do pedido ──────────────────────────────────────
 
 /** Gera (ou devolve o que já está aberto) o Pix de um pedido que a loja já separou. */
@@ -90,8 +128,7 @@ export async function pixDoPedido(pedidoId: string, email: string): Promise<PixP
 			SELECT p.id, p.numero, p.status, p.total_pix_centavos, p.valido_ate, s.versao_pdv
 			FROM pdv_pedido p, pdv_sync s WHERE p.id = ${pedidoId} AND s.id = 1 FOR UPDATE OF p`;
 		if (!p) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Pedido não encontrado.', 404);
-		const aberto = await pixAberto(tx, { pedidoId });
-		if (aberto) return publico(aberto);
+		// Primeiro o pedido: um Pix ainda aberto de um pedido que a loja cancelou não pode voltar para a tela
 		if (!pagavelOnline({ status: p.status as never, total_pix_centavos: p.total_pix_centavos, valido_ate: p.valido_ate }, (p.versao_pdv ?? 0) >= 3)) {
 			const motivo =
 				p.status === 'PAGO' || p.status === 'ENTREGUE'
@@ -101,6 +138,11 @@ export async function pixDoPedido(pedidoId: string, email: string): Promise<PixP
 						: 'Este pedido não está esperando pagamento.';
 			throw new PdvError('STATUS_INVALIDO', motivo, 409);
 		}
+		const aberto = await pixAberto(tx, { pedidoId });
+		if (aberto) return publico(aberto);
+		// Pix anterior quase vencendo: cancela no Mercado Pago para não ficarem dois códigos pagáveis
+		// (se o cancelamento falhar e os dois forem pagos, o segundo é recusado pela loja e devolvido)
+		await cancelarPixAntigos(tx, { pedidoId });
 		const order = await criarPix({
 			ref: { tipo: 'PEDIDO', id: p.id },
 			valorCentavos: p.total_pix_centavos!,
@@ -214,7 +256,10 @@ export async function processarAssinaturaMp(id: string) {
 	const a = await buscarAssinatura(id);
 	if (a.referencia?.tipo !== 'ASSINATURA') return 'IGNORADO';
 	const db = sql();
-	await db`UPDATE membro SET mp_assinatura = coalesce(mp_assinatura, ${a.id}), atualizado_em = now() WHERE id = ${a.referencia.id}`;
+	// Cartão cadastrado: o link do checkout não serve mais (a página da assinatura para de oferecer)
+	await db`
+		UPDATE membro SET mp_assinatura = coalesce(mp_assinatura, ${a.id}), mp_link = CASE WHEN ${a.status} = 'authorized' THEN NULL ELSE mp_link END, atualizado_em = now()
+		WHERE id = ${a.referencia.id}`;
 	if (a.status === 'cancelled') {
 		await registrarCancelamento(a.referencia.id, 'Cancelada no Mercado Pago');
 		return 'CANCELADA';
@@ -247,7 +292,7 @@ export async function processarCobrancaMp(id: string) {
 			ON CONFLICT (mp_pagamento_id) DO NOTHING
 			RETURNING *`;
 		if (!novo) return 'REPETIDO';
-		const eventoId = await registrarMensalidade(tx, m.id, { valorCentavos: novo.valor_centavos, pagamentoId: pg.id, metodo: 'CREDITO', pagoEm: novo.criado_em });
+		const eventoId = await registrarMensalidade(tx, m.id, { valorCentavos: novo.valor_centavos, pagamentoId: pg.id, metodo: 'CREDITO', pagoEm: novo.aprovado_em ?? novo.criado_em });
 		await tx`UPDATE mp_pagamento SET evento_id = ${eventoId} WHERE id = ${novo.id}`;
 		return 'APROVADO';
 	});
@@ -282,7 +327,12 @@ export async function estornarPendentes() {
 	let falhas = 0;
 	for (const p of pendentes) {
 		try {
-			await estornarOrder(p.mp_order_id, p.id); // a própria linha é a chave de idempotência
+			try {
+				await estornarOrder(p.mp_order_id, p.id); // a própria linha é a chave de idempotência
+			} catch (error) {
+				// Devolvido numa tentativa anterior que não chegou a gravar aqui: conta como devolvido
+				if (!(error instanceof ErroMercadoPago && error.status === 409 && /already_refunded/.test(error.message))) throw error;
+			}
 			await db`UPDATE mp_pagamento SET status = 'ESTORNADO', atualizado_em = now() WHERE id = ${p.id}`;
 			estornados++;
 		} catch (error) {
