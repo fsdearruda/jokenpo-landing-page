@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
   # Pega mudanças de contrato feitas no PDV mesmo sem commit no site
   schedule:
