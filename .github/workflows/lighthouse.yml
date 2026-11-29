@@ -43,4 +43,6 @@ jobs:
         with:
           name: lighthouse
           path: .lighthouseci
+          # A pasta começa com ponto: sem isto o upload-artifact@v4 pula tudo e o relatório não sai
+          include-hidden-files: true
           retention-days: 14
