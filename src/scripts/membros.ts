@@ -16,7 +16,7 @@ if (root && form) {
 	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 	errorBox.tabIndex = -1;
 
-	// "Quero o Assinatura 2" selects that plan in the form and moves there
+	// "Escolher este plano" selects that plan in the form and moves there
 	root.querySelectorAll<HTMLAnchorElement>('[data-plano]').forEach((link) =>
 		link.addEventListener('click', (event) => {
 			event.preventDefault();
@@ -89,7 +89,7 @@ if (root && form) {
 		if (data.nome.length < 2) return showError('Coloca seu nome completo.', 'nome');
 		if (data.cpf.replace(/\D/g, '').length !== 11) return showError('O CPF tem 11 números.', 'cpf');
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showError('Coloca um e-mail válido: o link da assinatura chega nele.', 'email');
-		if (data.telefone.replace(/\D/g, '').length < 10) return showError('Coloca um WhatsApp com DDD, tipo (84) 9 0000-0000.', 'telefone');
+		if (data.telefone.replace(/\D/g, '').length < 10) return showError('Coloca o telefone com DDD, tipo (84) 9 0000-0000 ou (84) 3333-4444.', 'telefone');
 		if (!data.aceite) return showError('Marca que leu como funciona a assinatura.', 'aceite');
 
 		submit.disabled = true;

@@ -14,6 +14,7 @@
     "lighthouse": "lighthouse http://localhost:4321 --quiet --chrome-flags='--headless --no-sandbox --disable-gpu'",
     "astro": "astro",
     "db:migrate": "node scripts/db-migrate.mjs",
+    "sandbox": "node scripts/sandbox/index.mjs",
     "test": "vitest run",
     "sync:contract": "node scripts/sync-contract.mjs",
     "vercel-build": "node scripts/db-migrate.mjs --se-houver && astro build",

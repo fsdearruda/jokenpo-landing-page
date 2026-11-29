@@ -36,7 +36,7 @@ export function validarAssinatura(bruto: unknown, planos: PlanoFoto[]): { ok: tr
 	if (email.length > 120 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, campo: 'email', mensagem: 'Informe um e-mail válido.' };
 	let telefone = String(b.telefone ?? '').replace(/\D/g, '');
 	if (telefone.length >= 12 && telefone.startsWith('55')) telefone = telefone.slice(2);
-	if (!/^[1-9]{2}9?\d{8}$/.test(telefone)) return { ok: false, campo: 'telefone', mensagem: 'Informe um WhatsApp com DDD.' };
+	if (!/^[1-9]{2}9?\d{8}$/.test(telefone)) return { ok: false, campo: 'telefone', mensagem: 'Informe um telefone ou WhatsApp com DDD.' };
 	if (b.aceite !== true) return { ok: false, campo: 'aceite', mensagem: 'Leia e aceite as regras da assinatura.' };
 	return { ok: true, dados: { nivel, forma, nome, cpf, email, telefone } };
 }

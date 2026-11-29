@@ -4,6 +4,7 @@ import Icon from '../../components/Icon.astro';
 import { membroPeloLink, planosDoSite, type Membro } from '../../lib/assinaturas';
 import { podePagarPix } from '../../lib/membros';
 import { site as siteData } from '../../lib/content';
+import type { PlanoFoto } from '../../lib/pdv/sync';
 
 // Página pessoal (link do e-mail): nunca em cache nem no buscador.
 export const prerender = false;
@@ -12,7 +13,7 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
 const id = Astro.url.searchParams.get('id');
 const segredo = Astro.url.searchParams.get('t');
 let membro: Membro | null = null;
-let plano: { nome: string; precoCentavos: number } | undefined;
+let plano: PlanoFoto | undefined;
 let falhou = false;
 try {
 	membro = await membroPeloLink(id, segredo);
@@ -26,6 +27,14 @@ if (!membro && !falhou) Astro.response.status = 404;
 const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
 const data = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
+/** What the plan gives each month, e.g. "4 inscrições, R$ 10,00 de consumação e 5% de desconto". */
+const allowance = plano
+	? [
+			`${plano.inscricoes} inscrições em torneios semanais`,
+			`${brl(plano.consumacaoCentavos)} de consumação`,
+			...(plano.descontoBp > 0 ? [`${(plano.descontoBp / 100).toLocaleString('pt-BR')}% de desconto nas compras`] : []),
+		].reduce((text, part, i, all) => (i === 0 ? part : `${text}${i === all.length - 1 ? ' e ' : ', '}${part}`), '')
+	: null;
 const emDia = !!membro?.pagoAte && new Date(membro.pagoAte) > new Date();
 const pixLiberado = membro?.forma === 'PIX' && membro.status !== 'CANCELADA' && podePagarPix(membro.pagoAte ? new Date(membro.pagoAte) : null);
 const situacao = !membro
@@ -69,6 +78,12 @@ const situacao = !membro
 							<dt>Plano</dt>
 							<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)}/mês` : `Nível ${membro.nivel}`}</dd>
 						</div>
+						{allowance && (
+							<div>
+								<dt>Todo mês</dt>
+								<dd>{allowance}</dd>
+							</div>
+						)}
 						<div>
 							<dt>Pagamento</dt>
 							<dd>{membro.forma === 'CARTAO' ? 'Cartão de crédito (cobrança automática)' : 'Pix todo mês'}</dd>
@@ -78,7 +93,10 @@ const situacao = !membro
 							<dd data-role="situacao">{situacao}</dd>
 						</div>
 					</dl>
-					<p class="lead">Na loja, é só dizer seu nome ou CPF no balcão: inscrições, consumação e desconto saem do plano.</p>
+					<p class="lead">
+						Na loja, é só dizer seu nome ou CPF no balcão: {plano && plano.descontoBp > 0 ? 'inscrições, consumação e desconto saem' : 'inscrições e consumação saem'} do plano. Quanto
+						já usou no mês, o balcão te mostra na hora.
+					</p>
 
 					{membro.mpLink && (
 						<p>
@@ -92,8 +110,8 @@ const situacao = !membro
 							<button type="button" class="button button-yellow" data-role="gerar">Gerar Pix{plano ? ` de ${brl(plano.precoCentavos)}` : ''}</button>
 							<div class="pix-code" data-role="codigo" hidden>
 								<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
-								<label for="pix-copia">Pix copia e cola</label>
-								<input id="pix-copia" data-role="copia" readonly />
+								<label for="pix-copia">Código do Pix <small>(pra colar no app do seu banco, em Pix copia e cola)</small></label>
+								<textarea id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
 								<button type="button" class="button button-yellow" data-role="copiar">Copiar código</button>
 								<p class="status" data-role="copiado" role="status" aria-live="polite"></p>
 							</div>
@@ -216,7 +234,11 @@ const situacao = !membro
 		font-weight: 700;
 	}
 
-	.pix-code input {
+	.pix-code label small {
+		font-weight: 400;
+	}
+
+	.pix-code textarea {
 		inline-size: 100%;
 		min-inline-size: 0;
 		min-block-size: 48px;
@@ -226,10 +248,13 @@ const situacao = !membro
 		background: var(--white);
 		color: var(--ink);
 		font: inherit;
-		font-size: 1rem;
+		font-size: 0.875rem;
+		line-height: 1.35;
+		overflow-wrap: anywhere;
+		resize: none;
 	}
 
-	.pix-code input:focus-visible {
+	.pix-code textarea:focus-visible {
 		outline: 3px solid var(--ink);
 		outline-offset: 2px;
 	}

@@ -37,7 +37,7 @@ if (root) {
 			const qr = $<HTMLImageElement>('[data-role="qr"]')!;
 			qr.hidden = !pix.qrCodeBase64;
 			if (pix.qrCodeBase64) qr.src = `data:image/png;base64,${pix.qrCodeBase64}`;
-			$<HTMLInputElement>('[data-role="copia"]')!.value = pix.qrCode;
+			$<HTMLTextAreaElement>('[data-role="copia"]')!.value = pix.qrCode;
 			status.textContent = `Aguardando o pagamento de ${brl(pix.valorCentavos)}. O código vale até ${time(pix.expiraEm)}; esta página atualiza sozinha.`;
 			return;
 		}
@@ -80,7 +80,8 @@ if (root) {
 				return;
 			}
 			show(data);
-			$<HTMLInputElement>('[data-role="copia"]')?.focus();
+			// focus the copy button: focusing the code field would scroll it to the end
+			$<HTMLButtonElement>('[data-role="copiar"]')?.focus();
 			if (watching) timer = window.setTimeout(poll, 5_000);
 		} catch {
 			if (status) status.textContent = 'Sem conexão. Confere sua internet e tenta de novo.';
@@ -91,13 +92,19 @@ if (root) {
 		}
 	});
 
-	$('[data-role="copiar"]')?.addEventListener('click', async () => {
-		const field = $<HTMLInputElement>('[data-role="copia"]')!;
+	let copiedTimer: number | undefined;
+	$<HTMLButtonElement>('[data-role="copiar"]')?.addEventListener('click', async (event) => {
+		const button = event.currentTarget as HTMLButtonElement;
+		const field = $<HTMLTextAreaElement>('[data-role="copia"]')!;
 		const copied = $('[data-role="copiado"]');
 		try {
 			await navigator.clipboard.writeText(field.value);
+			button.textContent = 'Copiado!';
+			window.clearTimeout(copiedTimer);
+			copiedTimer = window.setTimeout(() => (button.textContent = 'Copiar código'), 2_500);
 			if (copied) copied.textContent = 'Código copiado. Cola no app do seu banco, na opção Pix copia e cola.';
 		} catch {
+			field.focus();
 			field.select();
 			if (copied) copied.textContent = 'Selecionei o código: copie e cole no app do banco.';
 		}

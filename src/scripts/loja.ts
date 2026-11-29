@@ -167,10 +167,12 @@ if (root) {
 		const li = lineTpl.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
 		li.dataset.id = line.id;
 		li.querySelector('.line-name')!.textContent = title;
-		li.querySelector('.line-unit')!.textContent = `${formatPrice(price)} cada`;
+		// lines use the Pix price, like the total below them (the card total has its own line)
+		const unit = pixPrice(price, payment);
+		li.querySelector('.line-unit')!.textContent = `${formatPrice(unit)} cada${unit < price ? ' no Pix' : ''}`;
 		li.querySelector('.line-qty')!.setAttribute('aria-label', `Quantidade de ${title}`);
 		li.querySelector('.line-qty-value')!.textContent = String(line.qty);
-		li.querySelector('.line-price')!.textContent = formatPrice(price * line.qty);
+		li.querySelector('.line-price')!.textContent = formatPrice(unit * line.qty);
 		const [minus, plus] = li.querySelectorAll<HTMLButtonElement>('.step-btn');
 		minus.setAttribute('aria-label', `Tirar uma unidade de ${title}`);
 		plus.setAttribute('aria-label', `Adicionar mais uma unidade de ${title}`);
@@ -256,6 +258,25 @@ if (root) {
 
 	/* Gaveta no celular, coluna fixa no desktop */
 	let drawerOpen = false;
+	/**
+	 * Modal drawer: everything outside it (header, the rest of the shop, footer, chat button) becomes inert, so
+	 * keyboard and screen reader focus stay inside. Walks up from the drawer, marking each ancestor's siblings
+	 * (the backdrop and the live announcer stay active).
+	 */
+	let inertedOutside: HTMLElement[] = [];
+	const setOutsideInert = (on: boolean) => {
+		inertedOutside.forEach((el) => (el.inert = false));
+		inertedOutside = [];
+		if (!on) return;
+		for (let node: HTMLElement | null = cartEl; node && node !== document.body; node = node.parentElement) {
+			for (const sibling of node.parentElement?.children ?? []) {
+				if (sibling !== node && sibling instanceof HTMLElement && !sibling.inert && sibling !== backdrop && !sibling.matches('[aria-live]')) {
+					sibling.inert = true;
+					inertedOutside.push(sibling);
+				}
+			}
+		}
+	};
 	const syncDrawer = () => {
 		const isDrawer = drawerQuery.matches;
 		const open = isDrawer && drawerOpen;
@@ -264,6 +285,7 @@ if (root) {
 		backdrop.hidden = !open;
 		bar.setAttribute('aria-expanded', String(open));
 		document.documentElement.classList.toggle('cart-locked', open);
+		setOutsideInert(open);
 		if (open) {
 			cartEl.setAttribute('role', 'dialog');
 			cartEl.setAttribute('aria-modal', 'true');
@@ -397,7 +419,7 @@ if (root) {
 				: o.pagavelOnline
 				? `Separado! Pague no Pix aqui mesmo (ou combine no WhatsApp) até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`
 				: `Separado! Pague por Pix no WhatsApp até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`,
-		PAGO: () => 'Pagamento recebido. É só passar na loja 24 pra retirar.',
+		PAGO: (o) => `Pagamento recebido. É só passar na loja e dizer o número do pedido (#${o.numero}).`,
 		ENTREGUE: () => 'Entregue. Bom jogo!',
 		RECUSADO: () => 'Esse não deu: algum item acabou antes de a loja confirmar. Chama a gente no WhatsApp que a gente vê uma alternativa.',
 		CANCELADO: (o) => `A loja cancelou este pedido${o.motivo ? ` (${o.motivo})` : ''}.`,
@@ -452,6 +474,7 @@ if (root) {
 		const whatsapp = $<HTMLAnchorElement>('[data-role="order-whatsapp"]', panel);
 		whatsapp.href = `https://wa.me/${root!.dataset.whatsapp}?text=${encodeURIComponent(text)}`;
 		whatsapp.hidden = order.status === 'PAGO' || order.status === 'ENTREGUE';
+		$('[data-role="order-pickup"]', panel).hidden = order.status !== 'PAGO' && order.status !== 'PAGAMENTO_PENDENTE';
 		const pixOn = order.status === 'PAGAMENTO_PENDENTE' && !!order.pagavelOnline && !!order.totalPixCentavos;
 		$('[data-role="order-whatsapp-label"]', panel).textContent =
 			order.status === 'RECUSADO' ? 'Falar com a loja' : pixOn ? 'Prefiro combinar no WhatsApp' : 'Combinar o pagamento';
@@ -525,7 +548,7 @@ if (root) {
 			const img = $<HTMLImageElement>('[data-role="pix-qr"]', pixPanel);
 			img.hidden = !pix!.qrCodeBase64;
 			if (pix!.qrCodeBase64) img.src = `data:image/png;base64,${pix!.qrCodeBase64}`;
-			$<HTMLInputElement>('[data-role="pix-copia"]', pixPanel).value = pix!.qrCode!;
+			$<HTMLTextAreaElement>('[data-role="pix-copia"]', pixPanel).value = pix!.qrCode!;
 			$('[data-role="pix-status"]', pixPanel).textContent = `Aguardando o pagamento de ${formatPrice(pix!.valorCentavos)}. O código vale até ${hora(pix!.expiraEm)}; esta tela atualiza sozinha.`;
 		}
 		// Page reloaded with a Pix already generated: fetch the code again once
@@ -573,6 +596,14 @@ if (root) {
 	}
 
 	const pixForm = optional<HTMLFormElement>('[data-role="pix-form"]');
+	/** The email typed for an earlier Pix, so a returning customer doesn't type it again (per browser only). */
+	const EMAIL_KEY = 'jokenpo:email';
+	try {
+		const saved = localStorage.getItem(EMAIL_KEY);
+		if (pixForm && saved) $<HTMLInputElement>('#pix-email', pixForm).value = saved;
+	} catch {
+		/* storage blocked: the field just starts empty */
+	}
 	pixForm?.addEventListener('submit', async (event) => {
 		event.preventDefault();
 		if (!order) return;
@@ -586,7 +617,7 @@ if (root) {
 			erro.textContent = 'Coloca um e-mail válido: o Mercado Pago manda o comprovante pra ele.';
 			erro.hidden = false;
 			emailInput.setAttribute('aria-invalid', 'true');
-			emailInput.setAttribute('aria-describedby', 'pix-error');
+			emailInput.setAttribute('aria-describedby', 'pix-error pix-email-help');
 			emailInput.focus();
 			return;
 		}
@@ -606,9 +637,15 @@ if (root) {
 				return;
 			}
 			registrar('pix-gerado', { revenue: data.valorCentavos / 100, currency: 'BRL' });
+			try {
+				localStorage.setItem(EMAIL_KEY, email);
+			} catch {
+				/* storage blocked: nothing to remember */
+			}
 			pix = data;
 			renderOrder();
-			$<HTMLInputElement>('[data-role="pix-copia"]').focus();
+			// the form is gone: focus the copy button, the next thing to do (focusing the code would scroll it to the end)
+			$<HTMLButtonElement>('[data-role="pix-copy"]').focus();
 			pixTimer = window.setTimeout(consultarPix, 5_000);
 		} catch {
 			erro.textContent = 'Sem conexão. Confere sua internet e tenta de novo.';
@@ -619,15 +656,21 @@ if (root) {
 		}
 	});
 
-	optional('[data-role="pix-copy"]')?.addEventListener('click', async () => {
-		const campo = $<HTMLInputElement>('[data-role="pix-copia"]');
+	let copiedTimer: number | undefined;
+	optional<HTMLButtonElement>('[data-role="pix-copy"]')?.addEventListener('click', async (event) => {
+		const button = event.currentTarget as HTMLButtonElement;
+		const code = $<HTMLTextAreaElement>('[data-role="pix-copia"]');
 		const status = $('[data-role="pix-status"]');
 		try {
-			await navigator.clipboard.writeText(campo.value);
+			await navigator.clipboard.writeText(code.value);
+			button.textContent = 'Copiado!';
+			window.clearTimeout(copiedTimer);
+			copiedTimer = window.setTimeout(() => (button.textContent = 'Copiar código'), 2_500);
 			status.textContent = 'Código copiado. Cola no app do seu banco, na opção Pix copia e cola.';
 		} catch {
-			// sem permissão de área de transferência: seleciona para a pessoa copiar
-			campo.select();
+			// no clipboard permission: select the code so the customer can copy it
+			code.focus();
+			code.select();
 			status.textContent = 'Selecionei o código: copie e cole no app do banco.';
 		}
 	});
@@ -711,7 +754,7 @@ if (root) {
 			}
 			if (telefone.length < 10) {
 				falhou('TELEFONE');
-				return showError('Coloca um WhatsApp com DDD, tipo (84) 9 0000-0000.', phoneInput);
+				return showError('Coloca o telefone com DDD, tipo (84) 9 0000-0000 ou (84) 3333-4444.', phoneInput);
 			}
 
 			submit.disabled = true;

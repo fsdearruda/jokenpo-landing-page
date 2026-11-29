@@ -151,4 +151,10 @@ function carregar(): SiteContent {
 	throw new Error(`src/data/site.json não confere com o schema (src/lib/content.ts):\n${erros}`);
 }
 
-export const site = carregar();
+const loaded = carregar();
+/**
+ * Local sandbox (`pnpm sandbox`, dev server only): `SANDBOX_SHOP=1` opens the shop even while `shop.enabled` is
+ * off in the CMS, so testing never means editing site.json. `import.meta.env.DEV` is false in every build.
+ */
+if (import.meta.env.DEV && typeof process !== 'undefined' && process.env.SANDBOX_SHOP === '1') loaded.shop.enabled = true;
+export const site = loaded;

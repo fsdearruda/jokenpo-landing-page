@@ -91,9 +91,14 @@ const jsonLd = planos.length
 									</li>
 								)}
 							</ul>
+							{p.inscricoes > 0 && p.precoCentavos > p.consumacaoCentavos && (
+								<p class="plano-conta">
+									Tirando a consumação, cada inscrição sai por {brl(Math.round((p.precoCentavos - p.consumacaoCentavos) / p.inscricoes))}.
+								</p>
+							)}
 							{assinaturaOnline && (
-								<a class="button button-yellow plano-cta" href="#assinar" data-plano={p.nivel}>
-									Quero o {p.nome}
+								<a class="button button-yellow plano-cta" href="#assinar" data-plano={p.nivel} aria-label={`Escolher este plano: ${p.nome}`}>
+									Escolher este plano
 								</a>
 							)}
 						</li>
@@ -173,7 +178,7 @@ const jsonLd = planos.length
 									<small>O link da sua assinatura chega aqui. No cartão, use o e-mail da sua conta do Mercado Pago, se tiver.</small>
 								</div>
 								<div class="campo">
-									<label for="m-telefone">WhatsApp com DDD</label>
+									<label for="m-telefone">Telefone ou WhatsApp com DDD</label>
 									<input id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 9 0000-0000" maxlength="16" required />
 								</div>
 							</div>
@@ -237,6 +242,13 @@ const jsonLd = planos.length
 		font-size: clamp(1rem, 0.95rem + 0.25vw, 1.125rem);
 		font-weight: 600;
 		text-wrap: pretty;
+	}
+
+	.plano-conta {
+		margin: 0.75rem 0 0;
+		font-size: 0.875rem;
+		font-weight: 600;
+		line-height: 1.4;
 	}
 
 	.membros-vazio {

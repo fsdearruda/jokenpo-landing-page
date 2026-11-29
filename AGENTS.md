@@ -30,6 +30,7 @@ pnpm test:integracao  # banco em memória (PGlite): pedidos, estoque, pagamentos
 pnpm build
 vercel env pull .env.local          # banco e Blob de preview: sem isso a /loja fica vazia no dev
 pnpm exec astro dev --background   # dev em segundo plano; `astro dev status|logs|stop`
+pnpm sandbox      # loja + Pix + assinatura locais: banco em memória, Mercado Pago e PC da loja de mentira
 ```
 
 Rode `pnpm check`, `pnpm test`, `pnpm test:integracao` (se mexer em banco ou rotas) e `pnpm build` depois de mudar código. Ao terminar, informe os arquivos

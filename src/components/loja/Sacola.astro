@@ -1,5 +1,6 @@
 ---
 import Icon from '../Icon.astro';
+import { site as siteData } from '../../lib/content';
 
 /** Sacola da /loja (coluna no desktop, gaveta no celular). O comportamento fica em `scripts/loja.ts`. */
 interface Props {
@@ -12,6 +13,12 @@ interface Props {
 }
 
 const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
+const { location } = siteData;
+// "Seg — sáb, 14h às 22h" for the pickup note (closed days left out)
+const openHours = siteData.hours
+	.filter((h) => !h.closed)
+	.map((h) => `${h.day.charAt(0)}${h.day.slice(1).toLowerCase()}, ${h.open}`)
+	.join(' · ');
 ---
 
 <aside class="cart" id="sacola" aria-labelledby="cart-heading">
@@ -31,20 +38,35 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 						<h3 class="order-title" id="order-title" tabindex="-1">Pedido #<span data-role="order-number"></span></h3>
 						<p class="order-state" data-role="order-state" data-state="AGUARDANDO_CONFIRMACAO" role="status"></p>
 						<ul class="order-items" data-role="order-items" role="list"></ul>
+						<div class="order-pickup" data-role="order-pickup" hidden>
+							<p class="order-pickup-title">Retirada na loja</p>
+							<p>
+								{location.venue}<br />
+								{location.street}, {location.neighborhood}<br />
+								{openHours}
+							</p>
+							<a href={location.mapsUrl} target="_blank" rel="noopener noreferrer">
+								Ver no mapa<span class="sr-only"> (abre em nova aba)</span>
+							</a>
+						</div>
 						<div class="order-pix" data-role="order-pix" hidden>
 							<form class="pix-form" data-role="pix-form" novalidate>
 								<p class="pix-lead">Pague agora no Pix: <strong class="pix-total" data-role="pix-total"></strong></p>
+								<p class="pix-note">
+									O Pix é gerado pelo Mercado Pago, a mesma empresa da maquininha de cartão da loja.
+								</p>
 								<div class="field">
-									<label for="pix-email">Seu e-mail <small>(o Mercado Pago manda o comprovante)</small></label>
-									<input id="pix-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required />
+									<label for="pix-email">Seu e-mail</label>
+									<input id="pix-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="pix-email-help" />
+									<small class="field-help" id="pix-email-help">O Mercado Pago pede um e-mail pra mandar o comprovante. A loja não usa pra mais nada.</small>
 								</div>
 								<p class="order-error" id="pix-error" data-role="pix-error" role="alert" hidden></p>
 								<button type="submit" class="button button-yellow cart-cta" data-role="pix-submit">Gerar Pix</button>
 							</form>
 							<div class="pix-code" data-role="pix-code" hidden>
 								<img class="pix-qr" data-role="pix-qr" width="200" height="200" alt="QR code do Pix deste pedido" />
-								<label class="pix-copy-label" for="pix-copia">Pix copia e cola</label>
-								<input class="pix-copy-input" id="pix-copia" data-role="pix-copia" readonly />
+								<label class="pix-copy-label" for="pix-copia">Código do Pix <small>(pra colar no app do seu banco, em Pix copia e cola)</small></label>
+								<textarea class="pix-copy-input" id="pix-copia" data-role="pix-copia" rows="3" readonly spellcheck="false"></textarea>
 								<button type="button" class="button button-yellow cart-cta" data-role="pix-copy">Copiar código</button>
 								<p class="pix-status" data-role="pix-status" role="status" aria-live="polite"></p>
 							</div>
@@ -101,7 +123,7 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 							<input id="order-name" name="nome" type="text" autocomplete="name" maxlength="80" required />
 						</div>
 						<div class="field">
-							<label for="order-phone">WhatsApp com DDD</label>
+							<label for="order-phone">Telefone ou WhatsApp com DDD</label>
 							<input
 								id="order-phone"
 								name="telefone"
@@ -556,8 +578,53 @@ const { orderApi, whatsappNumber, feeOn, cartHint } = Astro.props;
 		background: var(--white);
 		color: var(--ink);
 		font: inherit;
-		font-size: 1rem;
-		text-overflow: ellipsis;
+		font-size: 0.875rem;
+		line-height: 1.35;
+		overflow-wrap: anywhere;
+		resize: none;
+	}
+
+	.pix-note,
+	.field-help {
+		margin: 0;
+		font-size: 0.8125rem;
+		line-height: 1.45;
+	}
+
+	.field-help {
+		display: block;
+		margin-block-start: 0.25rem;
+	}
+
+	.order-pickup {
+		display: grid;
+		gap: 0.25rem;
+		padding: 0.75rem;
+		border: 2px solid var(--ink);
+		border-radius: 10px;
+		font-size: 0.8125rem;
+		line-height: 1.45;
+	}
+
+	.order-pickup[hidden] {
+		display: none;
+	}
+
+	.order-pickup p {
+		margin: 0;
+	}
+
+	.order-pickup-title {
+		font-weight: 700;
+	}
+
+	.order-pickup a {
+		justify-self: start;
+		min-block-size: 44px;
+		display: inline-flex;
+		align-items: center;
+		color: inherit;
+		font-weight: 700;
 	}
 
 	.pix-copy-input:focus-visible {

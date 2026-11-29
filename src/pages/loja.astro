@@ -645,8 +645,9 @@ const jsonLd = [
 		overflow: hidden;
 	}
 
-	/* Com a gaveta aberta, o botão do chat não cobre o botão de reservar */
-	:global(html.cart-locked #blip-chat-container) {
+	/* With the drawer open, the chat button (before and after the widget loads) does not cover the bag */
+	:global(html.cart-locked #blip-chat-container),
+	:global(html.cart-locked .blip-lancador) {
 		display: none;
 	}
 

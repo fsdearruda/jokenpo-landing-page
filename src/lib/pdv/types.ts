@@ -138,7 +138,7 @@ export function validarPedido(input: CriarPedidoInput) {
 		throw new PdvError('CONTATO_INVALIDO', 'Informe um nome com 2 a 80 caracteres.');
 	}
 	if (!/^[1-9]{2}9?\d{8}$/.test(telefone)) {
-		throw new PdvError('CONTATO_INVALIDO', 'Informe um WhatsApp com DDD.');
+		throw new PdvError('CONTATO_INVALIDO', 'Informe um telefone ou WhatsApp com DDD.');
 	}
 	if (!Array.isArray(input.itens) || input.itens.length === 0) {
 		throw new PdvError('ITEM_INVALIDO', 'A sacola está vazia.');

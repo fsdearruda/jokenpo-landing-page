@@ -1,0 +1,94 @@
+/**
+ * Fake store PC for the local sandbox: sends a small catalog with the 3 plans, then keeps applying the site's
+ * events through the signed /api/pdv-sync/* routes, like the real PDV. Orders are confirmed ("separated")
+ * automatically, so the Pix button shows up a few seconds after ordering.
+ */
+import { createHmac } from 'node:crypto';
+
+const PIX_DISCOUNT_BP = 500;
+const pixPrice = (cents) => Math.round(cents * (1 - PIX_DISCOUNT_BP / 10_000));
+
+const products = [
+	{ produtoId: 'p-shield', sku: 'SH-01', nome: 'Shield Dragon Shield Matte Preto (100)', categoria: 'Shields', grupo: 'Acessórios', precoCentavos: 6990, disponivel: 8 },
+	{ produtoId: 'p-deckbox', sku: 'DB-01', nome: 'Deck Box Ultimate Guard Boulder', categoria: 'Deck boxes', grupo: 'Acessórios', precoCentavos: 5990, disponivel: 3 },
+	{ produtoId: 'p-booster', sku: 'BO-01', nome: 'Booster Pokémon Escarlate e Violeta', categoria: 'Boosters', grupo: 'Lacrados', precoCentavos: 2990, disponivel: 24 },
+];
+const priceOf = Object.fromEntries(products.map((p) => [p.produtoId, p.precoCentavos]));
+const plans = [1, 2, 3].map((level) => ({
+	nivel: level,
+	nome: `Assinatura ${level}`,
+	precoCentavos: 6000 * level,
+	inscricoes: 4 * level,
+	consumacaoCentavos: 1000 * level,
+	descontoBp: level === 3 ? 500 : 0,
+}));
+
+export function fakeStorePc({ siteUrl, token, log = console.log }) {
+	const state = { seq: 0, cursor: 0, number: 100, orders: {} };
+
+	async function call(method, path, payload) {
+		const body = payload === undefined ? '' : JSON.stringify(payload);
+		const ts = String(Date.now());
+		const signature = createHmac('sha256', token).update(`${ts}\n${method}\n${path}\n${body}`).digest('base64url');
+		const response = await fetch(siteUrl + path, {
+			method,
+			body: method === 'GET' ? undefined : body,
+			headers: { 'content-type': 'application/json', 'x-pdv-timestamp': ts, 'x-pdv-assinatura': signature, 'x-pdv-versao': '3' },
+		});
+		const text = await response.text();
+		if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 200)}`);
+		return JSON.parse(text);
+	}
+
+	async function sendStock() {
+		const now = new Date().toISOString();
+		await call('POST', '/api/pdv-sync/estoque', {
+			pdvSeq: ++state.seq,
+			completo: true,
+			eventosAplicadosAte: state.cursor,
+			geradoEm: now,
+			pedidos: [],
+			itens: products.map((p) => ({
+				...p,
+				noCatalogo: true,
+				atualizadoEm: now,
+				conteudo: { nomeSite: null, descricao: `${p.nome}. Produto de teste do sandbox.`, slug: p.produtoId.slice(2), destaque: false, fotos: [], ordemGrupo: null },
+			})),
+			loja: { acrescimoCartaoBp: 0, descontoPixBp: PIX_DISCOUNT_BP, planos: plans },
+		});
+	}
+
+	async function applyEvents() {
+		const { eventos } = await call('GET', `/api/pdv-sync/eventos?depois=${state.cursor}&limite=50`);
+		const results = [];
+		for (const event of eventos) {
+			if (event.tipo === 'PEDIDO_CRIADO') {
+				const number = ++state.number;
+				const pixTotal = event.payload.itens.reduce((sum, item) => sum + pixPrice(priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
+				state.orders[event.pedidoId] = { number, pixTotal };
+				results.push({
+					eventoId: event.id,
+					status: 'APLICADO',
+					pedido: { pedidoId: event.pedidoId, numeroPdv: number, status: 'PAGAMENTO_PENDENTE', validoAte: new Date(Date.now() + 48 * 3600e3).toISOString(), motivo: null, totalPixCentavos: pixTotal },
+				});
+				log(`order #${event.payload.numero} separated, Pix total ${pixTotal} cents`);
+			} else if (event.tipo === 'PAGAMENTO_APROVADO') {
+				const order = state.orders[event.pedidoId];
+				const ok = order && event.payload.valorCentavos >= order.pixTotal;
+				results.push(
+					ok
+						? { eventoId: event.id, status: 'APLICADO', pedido: { pedidoId: event.pedidoId, numeroPdv: order.number, status: 'PAGO', validoAte: null, motivo: null, totalPixCentavos: null } }
+						: { eventoId: event.id, status: 'RECUSADO', motivo: 'VALOR_DIVERGENTE' },
+				);
+				log(`payment of ${event.payload.valorCentavos} cents: ${ok ? 'sale closed' : 'refused'}`);
+			} else {
+				results.push({ eventoId: event.id, status: 'APLICADO' });
+				log(`event ${event.tipo} applied`);
+			}
+			state.cursor = Math.max(state.cursor, event.id);
+		}
+		if (results.length) await call('POST', '/api/pdv-sync/eventos/ack', { resultados: results });
+	}
+
+	return { sendStock, applyEvents };
+}

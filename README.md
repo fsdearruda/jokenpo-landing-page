@@ -151,6 +151,24 @@ pnpm exec astro dev logs
 pnpm exec astro dev stop
 ```
 
+### Sandbox: loja, Pix e assinatura sem dinheiro de verdade
+
+```bash
+pnpm sandbox
+```
+
+Sobe tudo nesta máquina: banco Postgres em memória (PGlite), migrações, um Mercado Pago de mentira, o
+servidor de dev e um "PC da loja" de mentira que manda o catálogo e os 3 planos e confirma os pedidos sozinho.
+Não usa o banco de preview, o Mercado Pago nem o Resend (os valores do sandbox passam por cima do `.env`) e abre
+a loja mesmo com `shop.enabled` desligado no CMS. Ctrl+C para tudo e nada fica salvo.
+
+- Loja: `http://localhost:4321/loja`. Peça, espere uns segundos o "Separado!", gere o Pix e pague em
+  `http://127.0.0.1:55433/_pay` (botão "Pay this Pix"). A tela do pedido vira "Pagamento recebido" sozinha.
+- Assinatura: `http://localhost:4321/membros` (CPF de teste válido: `529.982.247-25`). No cartão, o checkout
+  falso tem um botão "Approve card (test)" que volta para a página do membro. No Pix, pague em `/_pay`.
+
+Código em `scripts/sandbox/`.
+
 Para validar tipos, testes e build de produção:
 
 ```bash
