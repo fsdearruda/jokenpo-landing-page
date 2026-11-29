@@ -20,7 +20,6 @@ const passe = z.object({ title: texto, schedule: texto, price: texto, note: z.st
 
 export const siteSchema = z.object({
 	name: texto,
-	shortName: z.string().optional(),
 	title: texto,
 	description: texto,
 	contact: z.object({

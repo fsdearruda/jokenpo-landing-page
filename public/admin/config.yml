@@ -37,11 +37,6 @@ collections:
             name: name
             widget: string
             hint: "Nome principal usado nos títulos e no Google (ex.: Jokenpo)."
-          - label: Nome Curto
-            name: shortName
-            widget: string
-            required: false
-            hint: "Versão curta do nome da marca."
           - label: Título da Página (SEO)
             name: title
             widget: string
