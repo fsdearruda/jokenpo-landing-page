@@ -3,6 +3,13 @@
 Landing page e loja da Jokenpo (jokenpo.cards): Astro 7, TypeScript estrito, CSS nativo, Decap CMS e
 Vercel. Estrutura, rotas e variáveis: `README.md`.
 
+## Branches
+
+- Trabalhe a partir de `develop`: branch de tarefa saindo de `develop` e PR para `develop`. O `main` é produção
+  (jokenpo.cards); só recebe `develop` por PR quando for publicar.
+- O CMS commita direto no `main`: antes de abrir o PR `develop` → `main`, traga o `main` para o `develop`.
+- O `develop` tem prévia própria na Vercel (banco e Blob de preview).
+
 ## Comandos
 
 ```bash
