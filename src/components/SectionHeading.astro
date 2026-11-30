@@ -33,7 +33,16 @@ const { eyebrow, eyebrowColor, titleId, title, highlight } = Astro.props;
 	}
 
 	.heading-main .eyebrow {
+		display: flex;
+		align-items: center;
+		gap: 0.625rem;
 		margin-bottom: 0.875rem;
+	}
+
+	.heading-main .eyebrow::before {
+		content: '';
+		inline-size: 1.75rem;
+		border-top: 3px solid currentColor;
 	}
 
 	.heading-aside {
@@ -50,6 +59,7 @@ const { eyebrow, eyebrowColor, titleId, title, highlight } = Astro.props;
 	@media (max-width: 800px) {
 		.section-heading {
 			flex-direction: column;
+			gap: 0.75rem;
 			align-items: flex-start;
 		}
 

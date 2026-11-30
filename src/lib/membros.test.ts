@@ -58,11 +58,13 @@ describe('mensalidade', () => {
 		expect(novoPagoAte(d('2026-12-10T13:00:00Z'), d('2026-12-20T13:00:00Z')).toISOString()).toBe('2027-01-20T13:00:00.000Z');
 		expect(novoPagoAte(null, d('2026-12-20T13:00:00Z')).toISOString()).toBe('2027-01-20T13:00:00.000Z');
 	});
-	it('Pix do mês seguinte só a partir de 5 dias antes', () => {
+	it('next month by Pix: payable while the current month runs, at most one month ahead', () => {
 		const agora = d('2026-12-01T12:00:00Z');
 		expect(podePagarPix(null, agora)).toBe(true);
 		expect(podePagarPix(d('2026-12-05T12:00:00Z'), agora)).toBe(true);
-		expect(podePagarPix(d('2026-12-20T12:00:00Z'), agora)).toBe(false);
+		// paying early: the next month can be paid while the current one runs, not two months ahead
+		expect(podePagarPix(d('2026-12-20T12:00:00Z'), agora)).toBe(true);
+		expect(podePagarPix(d('2027-01-20T12:00:00Z'), agora)).toBe(false);
 	});
 	it('um lembrete por vencimento', () => {
 		const agora = d('2026-12-01T12:00:00Z');

@@ -5,9 +5,10 @@ import Icon from './Icon.astro';
 
 const isHome = Astro.url.pathname === '/';
 const sectionHref = (id: string) => (isHome ? `#${id}` : `/#${id}`);
-const isProducts = /^\/loja(?:\/|$)/.test(Astro.url.pathname);
-const isShop = /^\/loja\/?$/.test(Astro.url.pathname);
-const isMembers = Astro.url.pathname.startsWith('/membros');
+const path = Astro.url.pathname.replace(/\/$/, '') || '/';
+const shopCurrent = path === '/loja' ? 'page' : path.startsWith('/loja/') ? 'true' : undefined;
+const isMembers = path === '/membros' || path === '/membros/assinar';
+const isAccount = path === '/conta' || path === '/membros/entrar';
 const shopEnabled = site.shop.enabled;
 ---
 
@@ -25,40 +26,40 @@ const shopEnabled = site.shop.enabled;
 			/>
 		</a>
 		<nav class="main-nav" aria-label="Navegação principal">
-			<button
-				class="menu-button"
-				id="menu-toggle-btn"
-				type="button"
-				aria-label="Menu"
-				aria-expanded="false"
-				aria-controls="site-menu"
-			>
-				<span class="menu-icon" aria-hidden="true">
-					<span class="icon-open"><Icon name="lucide:menu" size={18} /></span>
-					<span class="icon-close"><Icon name="lucide:x" size={18} /></span>
-				</span>
-				<span class="menu-label">Menu</span>
-			</button>
+			{isHome && (
+				<button
+					class="menu-button"
+					id="menu-toggle-btn"
+					type="button"
+					aria-label="Menu"
+					aria-expanded="false"
+					aria-controls="site-menu"
+				>
+					<span class="menu-icon" aria-hidden="true">
+						<span class="icon-open"><Icon name="lucide:menu" size={18} /></span>
+						<span class="icon-close"><Icon name="lucide:x" size={18} /></span>
+					</span>
+					<span class="menu-label">Menu</span>
+				</button>
+			)}
 			<ul id="site-menu" class="site-menu">
-				<li><a href={sectionHref('como-funciona')}>Como funciona</a></li>
+				<li><a href={sectionHref('visite')}>Visite</a></li>
 				<li><a href={sectionHref('agenda')}>Agenda</a></li>
 				<li><a href={sectionHref('jogar')}>Jogos</a></li>
-				<li><a href={sectionHref('visite')}>Visite</a></li>
-				<li><a href="/membros" aria-current={isMembers ? 'page' : undefined}>Assinatura</a></li>
-				<li><a href={sectionHref('duvidas')}>Dúvidas</a></li>
+				<li><a href="/membros" aria-current={isMembers ? (path === '/membros' ? 'page' : 'true') : undefined}>Assinatura</a></li>
+				<li class="mobile-menu-link"><a href={sectionHref('como-funciona')}>Como funciona</a></li>
+				<li class="mobile-menu-link"><a href={sectionHref('duvidas')}>Dúvidas</a></li>
 			</ul>
-			{shopEnabled && <a class="shop-link" href="/loja" aria-current={isProducts ? 'true' : undefined}>Loja</a>}
-			{shopEnabled && (isShop ? (
-				<button type="button" class="header-bag" data-header-bag aria-label="Sacola, 0 itens" aria-controls="sacola" aria-haspopup="dialog">
-					<Icon name="lucide:shopping-bag" size={20} />
-					<span class="bag-count" data-bag-count aria-hidden="true" hidden></span>
-				</button>
-			) : (
-				<a class="header-bag" data-header-bag href="/loja#sacola" aria-label="Sacola, 0 itens">
-					<Icon name="lucide:shopping-bag" size={20} />
-					<span class="bag-count" data-bag-count aria-hidden="true" hidden></span>
-				</a>
-			))}
+			<div class="desktop-actions">
+				{shopEnabled && (
+					<a class="header-bag" data-bag-badge href="/loja" aria-current={shopCurrent} title="Loja">
+						<Icon name="lucide:shopping-bag" size={20} />
+						<span class="bag-count" data-bag-count aria-hidden="true" hidden></span>
+						<span class="sr-only">Loja<span data-bag-sr></span></span>
+					</a>
+				)}
+				<a class="account-link" href="/conta" aria-current={isAccount ? 'page' : undefined} data-account-link>Minha conta</a>
+			</div>
 		</nav>
 	</div>
 </header>
@@ -66,14 +67,21 @@ const shopEnabled = site.shop.enabled;
 <script>
 	import { BAG_CHANGE_EVENT, lerSacola, SACOLA_KEY } from '../scripts/sacola';
 
-	const bag = document.querySelector<HTMLElement>('[data-header-bag]');
-	const bagCount = bag?.querySelector<HTMLElement>('[data-bag-count]');
-	if (bag && bagCount) {
+	// Sync the bag count on the desktop and mobile shop links.
+	const bags = [...document.querySelectorAll<HTMLElement>('[data-bag-badge]')];
+	if (bags.length) {
 		const syncBagCount = () => {
 			const count = lerSacola().reduce((total, line) => total + line.qty, 0);
-			bagCount.textContent = String(count);
-			bagCount.hidden = count === 0;
-			bag.setAttribute('aria-label', `Sacola, ${count} ${count === 1 ? 'item' : 'itens'}`);
+			const items = `${count} ${count === 1 ? 'item' : 'itens'}`;
+			for (const bag of bags) {
+				const bagCount = bag.querySelector<HTMLElement>('[data-bag-count]');
+				if (bagCount) {
+					bagCount.textContent = String(count);
+					bagCount.hidden = count === 0;
+				}
+				const sr = bag.querySelector<HTMLElement>('[data-bag-sr]');
+				if (sr) sr.textContent = count ? `, ${items} na sacola` : '';
+			}
 		};
 		syncBagCount();
 		window.addEventListener(BAG_CHANGE_EVENT, syncBagCount);
@@ -86,16 +94,13 @@ const shopEnabled = site.shop.enabled;
 	const siteHeader = document.querySelector<HTMLElement>('.site-header');
 	const siteMenu = document.querySelector<HTMLUListElement>('#site-menu');
 	const menuButton = document.querySelector<HTMLButtonElement>('#menu-toggle-btn');
-	const navLinks = [...document.querySelectorAll<HTMLAnchorElement>('.site-menu a[href^="#"]')];
 	const allMenuLinks = [...document.querySelectorAll<HTMLAnchorElement>('.site-menu a')];
 
 	if (siteHeader) {
 		// Keep the catalog aligned with the header at every viewport size.
-		const syncHeaderHeight = () => {
-			document.documentElement.style.setProperty('--header-h', `${siteHeader.getBoundingClientRect().height}px`);
-		};
-		syncHeaderHeight();
-		new ResizeObserver(syncHeaderHeight).observe(siteHeader);
+		new ResizeObserver(([entry]) => {
+			document.documentElement.style.setProperty('--header-h', `${entry.borderBoxSize[0].blockSize}px`);
+		}).observe(siteHeader, { box: 'border-box' });
 	}
 
 	if (siteHeader && siteMenu && menuButton) {
@@ -141,47 +146,31 @@ const shopEnabled = site.shop.enabled;
 		});
 	}
 
-	if (navLinks.length > 0) {
-		const setCurrentLink = (currentLink: Element | null | undefined) => {
-			navLinks.forEach((link) => {
-				const isCurrent = link === currentLink;
-				link.classList.toggle('target-current', isCurrent);
-				if (isCurrent) link.setAttribute('aria-current', 'true');
-				else link.removeAttribute('aria-current');
-			});
+	const sectionLinks = allMenuLinks.flatMap((link) => {
+		if (!link.getAttribute('href')?.startsWith('#')) return [];
+		const section = document.getElementById(link.hash.slice(1));
+		return section ? [{ link, section }] : [];
+	});
+
+	if (sectionLinks.length) {
+		const linksBySection = new Map(sectionLinks.map(({ link, section }) => [section, link]));
+		let observer: IntersectionObserver;
+		const observeReadingLine = () => {
+			observer?.disconnect();
+			const readingLine = Math.floor(window.innerHeight * 0.35);
+			observer = new IntersectionObserver((entries) => {
+				for (const entry of entries) {
+					const link = linksBySection.get(entry.target as HTMLElement);
+					if (entry.isIntersecting) link?.setAttribute('aria-current', 'location');
+					else link?.removeAttribute('aria-current');
+				}
+			}, { rootMargin: `-${readingLine}px 0px -${window.innerHeight - readingLine - 1}px 0px` });
+			for (const section of linksBySection.keys()) observer.observe(section);
 		};
-
-		if (CSS.supports('scroll-target-group: auto')) {
-			const syncCurrentLink = () => {
-				setCurrentLink(document.querySelector('.site-menu a:target-current'));
-			};
-
-			if (siteMenu instanceof HTMLUListElement) {
-				siteMenu.style.setProperty('scroll-target-group', 'auto');
-			}
-			syncCurrentLink();
-			document.addEventListener('scrollend', syncCurrentLink, { passive: true });
-		} else {
-			const observer = new IntersectionObserver(
-				(entries) => {
-					const visibleSection = entries
-						.filter((entry) => entry.isIntersecting)
-						.sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-					const currentId = visibleSection?.target.id;
-					setCurrentLink(navLinks.find((link) => link.getAttribute('href') === `#${currentId}`));
-				},
-				{ rootMargin: '-35% 0px -55% 0px', threshold: [0, 0.25, 0.5] },
-			);
-
-			navLinks
-				.map((link) => {
-					const href = link.getAttribute('href');
-					return href ? document.querySelector(href) : null;
-				})
-				.filter((section): section is Element => section instanceof Element)
-				.forEach((section) => observer.observe(section));
-		}
+		observeReadingLine();
+		window.addEventListener('resize', observeReadingLine);
 	}
+
 </script>
 
 <style>
@@ -230,26 +219,10 @@ const shopEnabled = site.shop.enabled;
 		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
+		gap: clamp(0.75rem, 2vw, 1.75rem);
 		color: var(--mist);
 		font-size: 0.875rem;
 		font-weight: 700;
-	}
-
-	.shop-link {
-		display: inline-flex;
-		align-items: center;
-		min-block-size: 2.75rem;
-		padding-inline: 0.875rem;
-		border: 2px solid var(--cyan);
-		border-radius: var(--radius-pill);
-		color: var(--white);
-	}
-
-	.shop-link[aria-current],
-	.shop-link:hover {
-		text-decoration: underline;
-		text-underline-offset: 0.2em;
 	}
 
 	.header-bag {
@@ -264,6 +237,11 @@ const shopEnabled = site.shop.enabled;
 		background: var(--ink-2);
 		color: var(--white);
 		cursor: pointer;
+	}
+
+	.header-bag:hover,
+	.header-bag[aria-current] {
+		border-color: var(--cyan);
 	}
 
 	.bag-count {
@@ -363,14 +341,26 @@ const shopEnabled = site.shop.enabled;
 	.site-menu {
 		display: flex;
 		align-items: center;
-		gap: 1.75rem;
+		gap: clamp(0.25rem, 1vw, 1rem);
 		margin: 0;
 		padding: 0;
 		list-style: none;
-		scroll-target-group: auto;
 	}
 
-	.site-menu a {
+	.desktop-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding-inline-start: clamp(0.75rem, 1.5vw, 1.25rem);
+		border-inline-start: 1px solid var(--ink-3);
+	}
+
+	.mobile-menu-link {
+		display: none;
+	}
+
+	.site-menu a,
+	.account-link {
 		display: inline-flex;
 		align-items: center;
 		min-block-size: 2.5rem;
@@ -381,30 +371,31 @@ const shopEnabled = site.shop.enabled;
 	}
 
 	.site-menu a:hover,
-	.site-menu a:focus-visible {
+	.site-menu a:focus-visible,
+	.account-link:hover,
+	.account-link:focus-visible {
 		color: var(--yellow);
 	}
 
-	.site-menu a.target-current,
-	.site-menu a[aria-current='true'],
-	.site-menu a[aria-current='page'] {
+	.site-menu a[aria-current],
+	.account-link[aria-current] {
 		color: var(--yellow);
 		text-decoration: underline;
 		text-decoration-thickness: 2px;
 		text-underline-offset: 6px;
 	}
 
-	@media (min-width: 901px) and (max-width: 1040px) {
-		.site-menu {
-			gap: 0.5rem;
-		}
-		.site-menu a {
-			padding-inline: 0.375rem;
-		}
-	}
-
 	/* Mobile dropdown menu (<= 900px) */
 	@media (max-width: 900px) {
+		/* the bottom tabs carry the shop and the bag at this width */
+		.desktop-actions {
+			display: none;
+		}
+
+		.mobile-menu-link {
+			display: list-item;
+		}
+
 		.site-header-inner {
 			padding: 0.625rem 1rem;
 		}
@@ -465,9 +456,7 @@ const shopEnabled = site.shop.enabled;
 			border-radius: 10px;
 		}
 
-		.site-menu a.target-current,
-		.site-menu a[aria-current='true'],
-		.site-menu a[aria-current='page'] {
+		.site-menu a[aria-current] {
 			background: var(--yellow);
 			color: var(--ink);
 			text-decoration: none;
@@ -491,8 +480,9 @@ const shopEnabled = site.shop.enabled;
 		.site-menu {
 			border-color: ButtonText;
 		}
-		.site-menu a.target-current,
-		.site-menu a[aria-current='true'] {
+		.site-menu a[aria-current],
+		.header-bag[aria-current],
+		.account-link[aria-current] {
 			background: Highlight;
 			color: HighlightText;
 		}

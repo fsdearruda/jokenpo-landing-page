@@ -73,7 +73,7 @@ O site só mostra e recebe pedidos.
   estoque, o pedido é recusado. O cliente acompanha na sacola.
   Se o PC passar de 6 h sem mandar estoque (ou 30 min conectado com o estoque recusado), ou com `PEDIDOS_NO_SITE=false`, a sacola manda o pedido pelo WhatsApp.
 
-- **`/membros`**: assinatura mensal (planos vindos do PDV) no cartão recorrente ou Pix todo mês, e `/membros/conta`
+- **`/membros`**: assinatura mensal (planos vindos do PDV) no cartão recorrente ou Pix todo mês, e `/conta`
   (link por e-mail) para pagar o Pix do mês ou cancelar. Inscrições, consumação e desconto são usados no PDV.
 
 O PC da loja só faz chamadas de saída (rotas `/api/pdv-sync/*`, assinadas com HMAC); o site guarda uma cópia do
@@ -164,10 +164,23 @@ a loja mesmo com `shop.enabled` desligado no CMS. Ctrl+C para tudo e nada fica s
 
 - Loja: `http://localhost:4321/loja`. Peça, espere uns segundos o "Separado!", gere o Pix e pague em
   `http://127.0.0.1:55433/_pay` (botão "Pay this Pix"). A tela do pedido vira "Pagamento recebido" sozinha.
-- Assinatura: `http://localhost:4321/membros` (CPF de teste válido: `529.982.247-25`). Para entrar depois pelo link do e-mail, o e-mail aparece no log do site (`pnpm exec astro dev logs | grep -A8 "sandbox mail"`). No cartão, o checkout
+- Assinatura: `http://localhost:4321/membros` (CPF de teste válido: `529.982.247-25`). Para entrar depois pelo link do e-mail, o e-mail aparece no terminal do sandbox como `[sandbox mail]` e fica salvo em `sandbox.log` (`grep -A20 "sandbox mail" sandbox.log`). No cartão, o checkout
   falso tem um botão "Approve card (test)" que volta para a página do membro. No Pix, pague em `/_pay`.
 
 Código em `scripts/sandbox/`.
+
+Com o PDV de verdade (cópia local, `SANDBOX_PDV_DIR` em `.env.sandbox.local`): `pnpm sandbox:pdv`. O site usa um
+Postgres local que guarda os dados (`SANDBOX_DATABASE_URL`) e o PDV roda junto em `http://localhost:3000`. Com
+`SANDBOX_MP_ACCESS_TOKEN` e `SANDBOX_MP_PUBLIC_KEY` (credenciais **de teste** da aplicação) no `.env.sandbox.local`,
+usa o ambiente de teste do Mercado Pago no lugar do falso (o script confere que o token é de usuário de teste); os
+pagamentos chegam pela consulta do site, porque o aviso do Mercado Pago não alcança o localhost.
+
+**Mercado Pago de teste no preview do `develop`.** As credenciais de teste da aplicação ficam só em Preview
+(develop) na Vercel, com `PREVIEW_SHOP=1`, que abre a loja no preview mesmo com `shop.enabled` desligado (em
+produção é ignorado). Para fechar os pedidos, rode `pnpm sandbox:preview`: sobe o PDV local (porta 3001, banco
+próprio) contra o preview, com as configurações do `.env.preview` do PDV (`DATABASE_URL` local, `SITE_SYNC_URL` do
+preview, `SITE_SYNC_TOKEN` igual ao `PDV_SYNC_TOKEN` do Preview (develop) e `SITE_SYNC_BYPASS`). Pague com uma conta
+e os cartões de teste do Mercado Pago.
 
 Para validar tipos, testes e build de produção:
 
@@ -201,6 +214,7 @@ Consulte [.env.example](.env.example). Nunca versione chaves ou segredos reais n
 | `MP_API_URL` | Local testing only: points the Mercado Pago client at a fake server on `http://localhost` (ignored in production and for any other host) | No |
 | `MP_PUBLIC_KEY` | Public Key da mesma aplicação do Mercado Pago: carrega o formulário de pagamento (Payment Brick) do checkout | Para o checkout |
 | `MP_WEBHOOK_SECRET` | Assinatura secreta dos avisos do Mercado Pago (Webhooks); com ela, aviso sem assinatura válida é recusado | Recomendado |
+| `PREVIEW_SHOP` | `1` abre a loja nos previews da Vercel mesmo com `shop.enabled` desligado no CMS (ignorado em produção) | Só no Preview |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob das fotos de produto enviadas pelo PDV | Sim (criada pela integração) |
 | `DATABASE_URL_UNPOOLED` | Conexão direta do Neon, usada só pelas migrações (`scripts/db-migrate.mjs`) | Não (criada pela integração; sem ela usa `DATABASE_URL`) |
 | `PDV_REPO_DIR` | Pasta local do repositório do PDV para `pnpm sync:contract` | Não (padrão `../jokenpo-pdv`) |

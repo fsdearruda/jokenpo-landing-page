@@ -35,33 +35,21 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 	data-index={index}
 	aria-labelledby={`p-${variant.id}`}
 >
-	{photos.length > 0 ? (
-		<div class="product-visual product-photo">
-			{photos.slice(0, 2).map((photo, i) => {
-																			const alt = i === 0 ? photo.alt : '';
-				const cls = i === 0 ? undefined : 'photo-alt';
-				const img = remoteImage(photo.src, [240, 360, 480, 720]);
-				return (
-					<img
-						{...img}
-						sizes="(min-width: 640px) 260px, 50vw"
-						alt={alt}
-						class={cls}
-						width="720"
-						height="720"
-						loading="lazy"
-						decoding="async"
-					/>
-				);
-			})}
-			{badge && <strong class="promo-badge">{badge}</strong>}
-		</div>
-	) : (
-		<div class="product-visual product-placeholder">
-			<span class="card-back" aria-hidden="true"></span>
-			{badge && <strong class="promo-badge">{badge}</strong>}
-		</div>
-	)}
+	<div class:list={['product-visual', photos.length ? 'product-photo' : 'product-placeholder']}>
+		{photos.length ? photos.slice(0, 2).map((photo, index) => (
+			<img
+				{...remoteImage(photo.src, [240, 360, 480, 720])}
+				sizes="(min-width: 640px) 260px, 50vw"
+				alt={index === 0 ? photo.alt : ''}
+				class={index === 0 ? undefined : 'photo-alt'}
+				width="720"
+				height="720"
+				loading="lazy"
+				decoding="async"
+			/>
+		)) : <span class="card-back" aria-hidden="true"></span>}
+		{badge && <strong class="promo-badge">{badge}</strong>}
+	</div>
 	<div class="card-body">
 		<p class="card-kicker">{category}</p>
 		<h3 class="card-title" id={`p-${variant.id}`} title={variant.title}>
@@ -213,7 +201,7 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 		display: flex;
 		flex: 1;
 		flex-direction: column;
-		padding: 0.75rem 0.875rem 0.875rem;
+		padding: 1rem;
 	}
 
 	.card-kicker {
@@ -244,8 +232,10 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 
 	.card-price {
 		display: grid;
-		gap: 0.125rem;
-		margin: auto 0 0.25rem;
+		gap: 0.25rem;
+		margin: auto 0 0.5rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--ink-3);
 	}
 
 	.card-price p {
@@ -272,8 +262,8 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 	}
 
 	.price-main small {
-		display: block;
-		margin-top: 0.125rem;
+		display: inline-block;
+		margin-inline-start: 0.25rem;
 		font-family: var(--font-body);
 		font-size: 0.75rem;
 		font-weight: 700;
@@ -374,9 +364,6 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 		justify-content: space-between;
 		border: 2px solid var(--tone, var(--ink));
 		border-radius: var(--radius-pill);
-	}
-
-	.card-qty {
 		min-block-size: 2.75rem;
 		background: color-mix(in oklch, var(--tone) 14%, var(--ink));
 	}
@@ -436,7 +423,7 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 	}
 
 	.card-carta {
-		margin: 0;
+		margin: 0 0 0.75rem;
 		font-size: 0.75rem;
 		color: var(--mist);
 	}

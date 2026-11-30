@@ -183,6 +183,18 @@ p {
 }
 
 /* Botões */
+.text-action {
+	min-block-size: 2.75rem;
+	padding: 0 0.25rem;
+	border: 0;
+	background: none;
+	color: var(--ink);
+	font: 600 0.875rem/1.3 var(--font-body);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
+
 .button {
 	position: relative;
 	display: inline-flex;
@@ -194,6 +206,7 @@ p {
 	padding: 0.875rem 1.625rem;
 	border: 2px solid var(--ink);
 	border-radius: var(--radius-pill);
+	background: var(--surface-warm);
 	color: var(--ink);
 	font-family: var(--font-body);
 	font-size: 0.875rem;

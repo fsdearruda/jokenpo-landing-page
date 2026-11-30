@@ -12,14 +12,14 @@ Astro.response.headers.set('Referrer-Policy', 'no-referrer');
 const token = Astro.url.searchParams.get('t');
 let expirado = false;
 
-// Coming from the subscription form (`?voltar=assinar&plano=N`) or the checkout (`?voltar=finalizar`): remember it in a
+// Coming from the plan checkout (`?voltar=assinar&plano=N`) or the checkout (`?voltar=finalizar`): remember it in a
 // short cookie so that, once the e-mail link is confirmed in this browser, the visitor goes back there (with the chosen
 // plan) instead of the account page.
 type ReturnTarget = { kind: 'assinar' | 'finalizar'; plan: string | null };
 const RETURN_COOKIE = 'jokenpo_voltar';
-const returnUrl = ({ kind, plan }: ReturnTarget) => (kind === 'finalizar' ? '/loja/finalizar' : `/membros${plan ? `?plano=${plan}` : ''}#assinar`);
+const returnUrl = ({ kind, plan }: ReturnTarget) => (kind === 'finalizar' ? '/loja/finalizar' : plan ? `/membros/assinar?plano=${plan}` : '/membros#planos');
 const newCustomerUrl = ({ kind, plan }: ReturnTarget) =>
-	kind === 'finalizar' ? '/loja/finalizar?novo=1' : `/membros?novo=1${plan ? `&plano=${plan}` : ''}#assinar`;
+	kind === 'finalizar' ? '/loja/finalizar?novo=1' : plan ? `/membros/assinar?plano=${plan}&novo=1` : '/membros#planos';
 const parseTarget = (value: string | null | undefined): ReturnTarget | null => {
 	const match = /^(assinar|finalizar)(?::([1-9]))?$/.exec(value ?? '');
 	return match ? { kind: match[1] as ReturnTarget['kind'], plan: match[1] === 'assinar' ? (match[2] ?? null) : null } : null;
@@ -30,7 +30,7 @@ const target = parseTarget(
 );
 const afterLogin = () => {
 	const saved = parseTarget(Astro.cookies.get(RETURN_COOKIE)?.value);
-	if (!saved) return '/membros/conta';
+	if (!saved) return '/conta';
 	Astro.cookies.delete(RETURN_COOKIE, { path: '/membros' });
 	return returnUrl(saved);
 };
@@ -57,7 +57,7 @@ if (token && Astro.request.method === 'POST') {
 		expirado = true;
 	}
 } else if (!token && (await sessaoDoCookie(Astro.cookies.get(COOKIE_SESSAO)?.value).catch(() => null))) {
-	return Astro.redirect(target ? returnUrl(target) : '/membros/conta', 303);
+	return Astro.redirect(target ? returnUrl(target) : '/conta', 303);
 }
 ---
 
@@ -105,11 +105,10 @@ if (token && Astro.request.method === 'POST') {
 								type="text"
 								autocomplete="username"
 								maxlength="120"
-								placeholder="seu@email.com ou 000.000.000-00"
+								placeholder="nome@email.com ou CPF"
 								required
-								aria-describedby="e-identificador-ajuda e-identificador-erro"
+								aria-describedby="e-identificador-erro"
 							/>
-							<p class="form-help" id="e-identificador-ajuda">Já é cliente da loja? Digite seu CPF ou e-mail para entrar ou concluir seu cadastro.</p>
 							<p class="form-error" id="e-identificador-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar</button>
@@ -159,7 +158,7 @@ if (token && Astro.request.method === 'POST') {
 							<p class="form-error" id="c-email-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="completar-enviar">Enviar link de confirmação</button>
-						<button type="button" class="link-botao" data-role="voltar-login">Usar outro CPF ou e-mail</button>
+						<button type="button" class="text-action" data-role="voltar-login">Usar outro CPF ou e-mail</button>
 					</form>
 
 					<form class="form-panel painel" data-role="cadastrar" novalidate hidden>
@@ -187,13 +186,13 @@ if (token && Astro.request.method === 'POST') {
 							<p class="form-error" id="n-telefone-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="cadastrar-enviar">Enviar link de confirmação</button>
-						<button type="button" class="link-botao" data-role="voltar-cadastro">Voltar ao login</button>
+						<button type="button" class="text-action" data-role="voltar-cadastro">Voltar ao login</button>
 					</form>
 
 					<div class="form-panel painel" data-role="enviado" hidden>
 						<h1 tabindex="-1" data-role="enviado-titulo">Confira seu e-mail</h1>
 						<p data-role="enviado-texto" role="status"></p>
-						<button type="button" class="link-botao" data-role="reenviar">Enviar de novo ou usar outro e-mail/CPF</button>
+						<button type="button" class="text-action" data-role="reenviar">Enviar de novo ou usar outro e-mail/CPF</button>
 					</div>
 				</>
 			)
@@ -242,15 +241,4 @@ if (token && Astro.request.method === 'POST') {
 		display: none;
 	}
 
-	.link-botao {
-		min-block-size: 44px;
-		padding: 0;
-		border: 0;
-		background: none;
-		color: var(--ink);
-		font: 600 0.875rem/1 var(--font-body);
-		text-decoration: underline;
-		text-underline-offset: 3px;
-		cursor: pointer;
-	}
 </style>

@@ -154,17 +154,28 @@ consulta o Mercado Pago se ninguém consultou há 20 s; a checagem de saúde e a
 (`conciliarPixVencidos`). Gerar um Pix novo, ou trocar para o cartão, cancela o Pix aberto no Mercado Pago.
 
 **Assinatura.** `/membros` mostra os planos que o PDV manda (`pdv_sync.planos`) e só aceita cadastro com o PC no
-contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
-- Cartão: o site cria uma assinatura sem plano (`/preapproval`, `pending`) e leva o cliente ao checkout do Mercado Pago.
-  Cada cobrança aprovada (`subscription_authorized_payment`, conferida em `/v1/payments`) vira `ASSINATURA_PAGA`.
-- Pix mensal: o membro gera o Pix em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
+contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão. "Assinar" abre `/membros/assinar?plano=N`,
+o mesmo checkout da loja (`src/components/checkout/Checkout.astro`): "Seus dados" (com CPF e o aceite das regras,
+conferidos em `/api/membros/validar` sem gravar nada) e "Pagamento" com o Payment Brick (só cartão de crédito e Pix).
+- Cartão: o site cria a assinatura sem plano já autorizada com o token do Brick (`/preapproval` com `card_token_id`,
+  `authorized`); cartão recusado não grava nada. Cada cobrança aprovada (`subscription_authorized_payment`, conferida em
+  `/v1/payments`) vira `ASSINATURA_PAGA`.
+- Pix mensal: o primeiro Pix aparece no próprio checkout, que espera o pagamento; os seguintes, em `/conta`,
+  que deixa pagar o mês seguinte a qualquer momento (no máximo um mês adiantado).
+- Trocar de plano (`/conta`, `POST /api/membros/trocar`, migração 015 `nivel_pendente`/`troca_imediata`):
+  plano menor vale na próxima renovação (cartão: o valor mensal muda no Mercado Pago na hora; Pix: o próximo Pix sai com
+  o preço novo). Plano maior é pago na hora com a mesma forma da assinatura, pelo checkout
+  (`/membros/assinar?plano=N&troca=1`): cartão = assinatura nova autorizada com o token (a antiga é cancelada e o aviso
+  dela é ignorado), Pix = Pix do plano novo. A troca vale quando chega um pagamento com o preço do plano novo; na troca
+  para cima o `ASSINATURA_PAGA` vai com `imediato: true` e o PDV começa o ciclo novo na hora (contrato 5; com o PC em
+  versão menor, a troca para cima fica só no balcão). Assinatura cancelada mostra "Assinar de novo". O Mercado Pago não tem Pix Automático na API pública
   (conferido em 28/11/2026), então 5 dias antes de vencer a faxina manda e-mail com o link do Pix seguinte.
 - Conta do membro: login só por e-mail. `/membros/entrar` pede o e-mail e manda um link de uso único (15 min; só o hash
   fica no banco). O link abre uma página com o botão "Entrar" (scanners de e-mail não gastam o link) e então abre a sessão
   (cookie HttpOnly, 30 dias, `membro_sessao`). A resposta é a mesma exista ou não conta com o e-mail; no máximo 1 link por
   minuto e 5 por hora por e-mail, e limite por IP. O cadastro pelo site abre uma sessão limitada àquela assinatura (o
   e-mail ainda não foi provado) e o e-mail de boas-vindas e os lembretes do Pix trazem um link de acesso de 7 dias.
-  `/membros/conta` mostra plano, situação, saldo do mês, pedidos feitos com o e-mail do membro (`pdv_pedido.membro_id`,
+  `/conta` mostra plano, situação, saldo do mês, pedidos feitos com o e-mail do membro (`pdv_pedido.membro_id`,
   só para sessão com e-mail provado) e o cancelamento (cartão: cancela no Mercado Pago primeiro). O saldo (inscrições e
   consumação que restam) vem do PDV em `saldosAssinaturas` no envio de estoque; sem ele a página manda consultar no balcão.
   Assinatura cancelada no balcão do PDV
