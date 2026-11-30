@@ -174,8 +174,10 @@ Postgres local que guarda os dados (`SANDBOX_DATABASE_URL`) e o PDV roda junto e
 
 **Mercado Pago de teste no preview do `develop`.** As credenciais de teste da aplicação ficam só em Preview
 (develop) na Vercel, com `PREVIEW_SHOP=1`, que abre a loja no preview mesmo com `shop.enabled` desligado (em
-produção é ignorado). Para fechar os pedidos, rode o PDV local contra o preview (`.env.preview` no PDV, com
-`SITE_SYNC_BYPASS`) e pague com uma conta e os cartões de teste do Mercado Pago.
+produção é ignorado). Para fechar os pedidos, rode `pnpm sandbox:preview`: sobe o PDV local (porta 3001, banco
+próprio) contra o preview, com as configurações do `.env.preview` do PDV (`DATABASE_URL` local, `SITE_SYNC_URL` do
+preview, `SITE_SYNC_TOKEN` igual ao `PDV_SYNC_TOKEN` do Preview (develop) e `SITE_SYNC_BYPASS`). Pague com uma conta
+e os cartões de teste do Mercado Pago.
 
 Para validar tipos, testes e build de produção:
 

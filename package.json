@@ -16,6 +16,7 @@
     "db:migrate": "node scripts/db-migrate.mjs",
     "sandbox": "node scripts/sandbox/index.mjs",
     "sandbox:pdv": "node scripts/sandbox/index.mjs --pdv",
+    "sandbox:preview": "node scripts/sandbox/preview.mjs",
     "test": "vitest run",
     "sync:contract": "node scripts/sync-contract.mjs",
     "vercel-build": "node scripts/db-migrate.mjs --se-houver && astro build",
