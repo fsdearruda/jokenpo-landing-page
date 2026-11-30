@@ -8,7 +8,7 @@
  * com `pnpm sync:contract`), e o CI do site falha se a cópia for diferente. Por isso
  * ele só importa `node:crypto`. Exemplos de mensagens em contract-fixtures/.
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 /** Prazo para o cliente pagar depois que a loja confirma o estoque. */
 export const PRAZO_PAGAMENTO_HORAS = 48;
@@ -23,10 +23,14 @@ export const MAX_QUANTIDADE_POR_ITEM = 10;
 export const MAX_ITENS_POR_PEDIDO = 20;
 
 /**
- * Versão do contrato. Vai em toda chamada do PDV (`x-pdv-versao`) e volta do site (`x-site-versao`): cada lado
- * sabe o que o outro está rodando (o PC da loja atualiza à mão, o site a cada deploy). Suba quando mudar o protocolo.
+ * Contract version sent on every PDV request (`x-pdv-versao`) and echoed by the website (`x-site-versao`).
+ * Bump whenever the protocol adds new capabilities required by either side.
  */
-export const VERSAO_CONTRATO = 2;
+export const VERSAO_CONTRATO = 4;
+
+/** SHA-256 hex digest of an 11-digit CPF for privacy-safe customer matching between PDV and website. */
+export const hashCpf = (cpf: string): string =>
+  createHash("sha256").update(cpf.replace(/\D/g, "")).digest("hex");
 
 // ─── Tipos do protocolo ─────────────────────────────────
 
@@ -52,10 +56,108 @@ export interface EventoPedidoCriado {
   };
 }
 
-export type EventoSite = EventoPedidoCriado;
+/**
+ * The customer paid the order on the site (Mercado Pago: Pix, credit or debit card, or Mercado Pago balance, which
+ * arrives as DEBITO). The site checkout is pay-first: it sends PEDIDO_CRIADO and this event together, right after
+ * the payment is confirmed at Mercado Pago. The PDV closes the sale; if the order cannot be paid any more (no stock,
+ * cancelled, already paid, wrong amount), it refuses and the site refunds the customer.
+ * Amount: PIX pays the Pix total (`descontoPixBp` of the order); the other methods pay the full (card) price.
+ */
+export interface EventoPagamentoPedido {
+  id: number;
+  tipo: "PAGAMENTO_APROVADO";
+  pedidoId: string;
+  criadoEm: string;
+  payload: {
+    pagamentoId: string;   // id do pagamento no Mercado Pago (idempotência)
+    valorCentavos: number;
+    metodo: MetodoOnline;
+    pagoEm: string;
+  };
+}
+
+/** Mensalidade de assinatura paga no site (cartão recorrente ou Pix mensal), já conferida no Mercado Pago. */
+export interface EventoAssinaturaPaga {
+  id: number;
+  tipo: "ASSINATURA_PAGA";
+  assinaturaId: string; // id da assinatura no site (uuid)
+  criadoEm: string;
+  payload: {
+    nivel: number;
+    valorCentavos: number;
+    pagamentoId: string; // id do pagamento no Mercado Pago (cada mensalidade abre um ciclo, uma vez só)
+    metodo: MetodoOnline;
+    forma: "CARTAO" | "PIX";
+    pagoEm: string;
+    mpAssinatura: string | null; // id da assinatura recorrente no Mercado Pago (cartão)
+    cliente: { nome: string; cpf: string; email: string; telefone: string };
+  };
+}
+
+/** O membro cancelou no site (ou no Mercado Pago): não renova mais. O ciclo pago vale até o fim. */
+export interface EventoAssinaturaCancelada {
+  id: number;
+  tipo: "ASSINATURA_CANCELADA";
+  assinaturaId: string;
+  criadoEm: string;
+  payload: { motivo: string | null };
+}
+
+/** Site-originated event adding and verifying an email on an existing PDV customer record. */
+export interface CustomerEmailAddedEvent {
+  id: number;
+  tipo: "CLIENTE_EMAIL_ADICIONADO";
+  criadoEm: string;
+  payload: { customerId: string; email: string };
+}
+
+/** Site-originated full customer signup when the CPF did not exist in the PDV yet. */
+export interface CustomerSignedUpEvent {
+  id: number;
+  tipo: "CLIENTE_CADASTRADO";
+  criadoEm: string;
+  payload: { name: string; cpf: string; email: string; phone: string };
+}
+
+/** Site-originated table and/or boardgame reservation request. */
+export interface ReservationCreatedEvent {
+  id: number;
+  tipo: "RESERVA_CRIADA";
+  criadoEm: string;
+  payload: {
+    reservationId: string;
+    customerEmail: string;
+    tableId: string | null;
+    boardgameId: string | null;
+    startsAt: string;
+    endsAt: string;
+    people: number;
+    notes: string | null;
+  };
+}
+
+/** Site-originated reservation cancellation by the customer. */
+export interface ReservationCancelledEvent {
+  id: number;
+  tipo: "RESERVA_CANCELADA";
+  criadoEm: string;
+  payload: { reservationId: string; reason: string | null };
+}
+
+export type MetodoOnline = "PIX" | "CREDITO" | "DEBITO";
+export type EventoSite =
+  | EventoPedidoCriado
+  | EventoPagamentoPedido
+  | EventoAssinaturaPaga
+  | EventoAssinaturaCancelada
+  | CustomerEmailAddedEvent
+  | CustomerSignedUpEvent
+  | ReservationCreatedEvent
+  | ReservationCancelledEvent;
 
 export type ResultadoEvento =
-  | { eventoId: number; status: "APLICADO"; pedido: StatusPedidoSite }
+  // pedido ausente = evento de assinatura (não mexe em pedido)
+  | { eventoId: number; status: "APLICADO"; pedido?: StatusPedidoSite }
   // pedido ausente = evento em formato inválido (nada foi criado no PDV)
   | { eventoId: number; status: "RECUSADO"; motivo: string; pedido?: StatusPedidoSite; detalhes?: { produtoId: string; disponivel: number }[] };
 
@@ -66,6 +168,11 @@ export interface StatusPedidoSite {
   status: StatusSite;
   validoAte: string | null;
   motivo?: string | null;
+  /**
+   * Quanto cobrar no Pix pelo site (preço do PDV com o desconto no Pix do pedido). Só vem com o pedido esperando
+   * pagamento; ausente ou null = o site não oferece pagar online (PDV antigo ou pedido sem desconto gravado).
+   */
+  totalPixCentavos?: number | null;
 }
 
 export type StatusSite = "PAGAMENTO_PENDENTE" | "PAGO" | "ENTREGUE" | "RECUSADO" | "CANCELADO" | "EXPIRADO";
@@ -149,6 +256,89 @@ export interface EnvioEstoque {
   pedidos: StatusPedidoSite[];
   /** Regras da loja para o site. Ausente (PDV antigo) = o site mantém o que tinha. */
   loja?: LojaFoto;
+  /**
+   * Assinaturas feitas no site (id de lá) que a loja cancelou no PDV: o site para de cobrar e de lembrar.
+   * Ausente = nada a avisar.
+   */
+  assinaturasCanceladas?: string[];
+  /**
+   * What each site-made subscription still has in its current cycle (the site shows it on "my subscription").
+   * Always the full list of subscriptions with a running cycle: a subscription missing from it has no running cycle,
+   * so the site clears what it showed. Absent (older PDV) = the site keeps what it had.
+   */
+  saldosAssinaturas?: SaldoAssinatura[];
+  /** Boardgame catalog and live availability status from the PDV. Absent (older PDV) = keep website fallback. */
+  boardgames?: BoardgameSnapshot[];
+  /** Active physical tables available for reservation. Absent (older PDV) = keep what the website had. */
+  tables?: TableSnapshot[];
+  /** Privacy-safe PDV customer directory (hashed CPF + optional masked phone hint) for site login. */
+  customers?: CustomerSnapshot[];
+  /** Recent and upcoming customer reservations synchronized from the PDV. */
+  reservations?: ReservationSnapshot[];
+}
+
+export type BoardgameStatusSite = "DISPONIVEL" | "EM_USO" | "RESERVADO" | "MANUTENCAO";
+export const BOARDGAME_STATUSES: readonly BoardgameStatusSite[] = ["DISPONIVEL", "EM_USO", "RESERVADO", "MANUTENCAO"];
+
+export type BoardgameCategorySite = "leves" | "medios" | "grandes";
+export const BOARDGAME_CATEGORIES: readonly BoardgameCategorySite[] = ["leves", "medios", "grandes"];
+
+export type ReservationStatusSite = "PENDENTE" | "CONFIRMADA" | "EM_USO" | "CONCLUIDA" | "CANCELADA" | "RECUSADA";
+export const RESERVATION_STATUSES: readonly ReservationStatusSite[] = ["PENDENTE", "CONFIRMADA", "EM_USO", "CONCLUIDA", "CANCELADA", "RECUSADA"];
+
+export interface BoardgameSnapshot {
+  id: string;
+  slug: string;
+  name: string;
+  category: BoardgameCategorySite;
+  players: string;
+  tag: string;
+  publisher: string;
+  imageUrl: string | null;
+  status: BoardgameStatusSite;
+  visibleOnSite: boolean;
+  sortOrder: number;
+}
+
+export interface TableSnapshot {
+  id: string;
+  name: string;
+  capacity: number;
+  active: boolean;
+}
+
+export interface CustomerSnapshot {
+  customerId: string;
+  cpfHash: string;
+  firstName: string;
+  email: string | null;
+  phoneLast4: string | null;
+  hasPhone: boolean;
+}
+
+export interface ReservationSnapshot {
+  reservationId: string;
+  customerEmail: string;
+  tableId: string | null;
+  tableName: string | null;
+  boardgameId: string | null;
+  boardgameName: string | null;
+  status: ReservationStatusSite;
+  startsAt: string;
+  endsAt: string;
+  people: number;
+  reason: string | null;
+}
+
+/** Remaining allowance of one subscription (site id) in its running cycle. */
+export interface SaldoAssinatura {
+  assinaturaId: string;
+  cicloInicio: string;
+  cicloFim: string;
+  inscricoesTotal: number;
+  inscricoesRestantes: number;
+  consumacaoTotalCentavos: number;
+  consumacaoRestanteCentavos: number;
 }
 
 /**
@@ -165,6 +355,20 @@ export interface LojaFoto {
   acrescimoCartaoBp: number;
   /** O preço do PDV é o do cartão; desconto para pagar no Pix, em centésimos de % (500 = 5%). Ausente = PDV antigo. */
   descontoPixBp?: number;
+  /** Planos de assinatura à venda (ativos). Ausente = PDV antigo (o site mantém o que tinha); lista vazia = nenhum. */
+  planos?: PlanoFoto[];
+}
+
+/** Membership plan as displayed and billed on the website. */
+export interface PlanoFoto {
+  nivel: number;
+  nome: string;
+  precoCentavos: number;
+  inscricoes: number;            // weekly tournament entries per month
+  consumacaoCentavos: number;    // store credit per month
+  descontoBp: number;            // store discount (500 = 5%)
+  weeklyBoardgameHours?: number; // included boardgame hours per week
+  boardgameGuests?: number;      // additional guests included for boardgame sessions
 }
 
 /** Foto de produto enviada pelo PDV (POST /api/pdv-sync/foto). O site guarda e devolve a URL pública. */
@@ -178,6 +382,10 @@ export interface EnvioFoto {
 /** Preço no Pix de um preço do PDV (que é o do cartão). O site usa a mesma conta, unidade por unidade. */
 export const precoPix = (centavos: number, descontoPixBp: number) =>
   descontoPixBp > 0 ? Math.round(centavos * (1 - descontoPixBp / 10_000)) : centavos;
+
+/** Total no Pix de um pedido: a mesma conta do site, unidade por unidade. */
+export const totalPix = (itens: { precoUnitarioCentavos: number; quantidade: number }[], descontoPixBp: number) =>
+  itens.reduce((s, i) => s + precoPix(i.precoUnitarioCentavos, descontoPixBp) * i.quantidade, 0);
 
 /** Limites de conteúdo (o PDV também confere ao salvar). */
 export const MAX_FOTOS_PRODUTO = 5;
@@ -208,14 +416,28 @@ const texto = (v: unknown, max: number) => (typeof v === "string" && v.trim() &&
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const inteiro = (v: unknown, min: number, max: number) => (Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null);
 
+const data = (v: unknown) => { const t = texto(v, 40); return t && !Number.isNaN(Date.parse(t)) ? t : null; };
+const metodoOnline = (v: unknown): MetodoOnline | null => (v === "PIX" || v === "CREDITO" || v === "DEBITO" ? v : null);
+const idPagamento = (v: unknown) => { const t = texto(v, 64); return t && /^[A-Za-z0-9_-]+$/.test(t) ? t : null; };
+
+const emailTexto = (v: unknown) => {
+  const t = texto(v, 120)?.toLowerCase() ?? null;
+  return t && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t) ? t : null;
+};
+
 /** Confere um evento vindo do site. Devolve null se o formato for inválido (o evento é recusado, não trava a fila). */
 export function lerEvento(bruto: unknown): EventoSite | null {
   if (!bruto || typeof bruto !== "object") return null;
   const e = bruto as Record<string, unknown>;
   const id = inteiro(e.id, 1, Number.MAX_SAFE_INTEGER);
+  const criadoEm = data(e.criadoEm);
+  if (!id || !criadoEm) return null;
+  if (e.tipo === "PAGAMENTO_APROVADO") return lerPagamentoPedido(id, criadoEm, e);
+  if (e.tipo === "ASSINATURA_PAGA" || e.tipo === "ASSINATURA_CANCELADA") return lerEventoAssinatura(id, criadoEm, e);
+  if (e.tipo === "CLIENTE_EMAIL_ADICIONADO" || e.tipo === "CLIENTE_CADASTRADO") return readCustomerEvent(id, criadoEm, e);
+  if (e.tipo === "RESERVA_CRIADA" || e.tipo === "RESERVA_CANCELADA") return readReservationEvent(id, criadoEm, e);
   const pedidoId = texto(e.pedidoId, 64);
-  const criadoEm = texto(e.criadoEm, 40);
-  if (!id || !pedidoId || !UUID.test(pedidoId) || !criadoEm || Number.isNaN(Date.parse(criadoEm)) || e.tipo !== "PEDIDO_CRIADO") return null;
+  if (!pedidoId || !UUID.test(pedidoId) || e.tipo !== "PEDIDO_CRIADO") return null;
   const p = e.payload as Record<string, unknown> | undefined;
   if (!p || !Array.isArray(p.itens) || p.itens.length === 0 || p.itens.length > MAX_ITENS_POR_PEDIDO) return null;
   const numero = inteiro(p.numero, 1, Number.MAX_SAFE_INTEGER);
@@ -236,6 +458,84 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   return {
     id, tipo: "PEDIDO_CRIADO", pedidoId, criadoEm,
     payload: { numero, itens: juntarItens(itens), nomeContato, telefoneContato, ...(descontoPixBp !== undefined ? { descontoPixBp } : {}) },
+  };
+}
+
+function lerPagamentoPedido(id: number, criadoEm: string, e: Record<string, unknown>): EventoPagamentoPedido | null {
+  const pedidoId = texto(e.pedidoId, 64);
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!pedidoId || !UUID.test(pedidoId) || !p) return null;
+  const pagamentoId = idPagamento(p.pagamentoId), valorCentavos = inteiro(p.valorCentavos, 1, 100_000_000), metodo = metodoOnline(p.metodo), pagoEm = data(p.pagoEm);
+  if (!pagamentoId || !valorCentavos || !metodo || !pagoEm) return null;
+  return { id, tipo: "PAGAMENTO_APROVADO", pedidoId, criadoEm, payload: { pagamentoId, valorCentavos, metodo, pagoEm } };
+}
+
+function lerEventoAssinatura(id: number, criadoEm: string, e: Record<string, unknown>): EventoAssinaturaPaga | EventoAssinaturaCancelada | null {
+  const assinaturaId = texto(e.assinaturaId, 64);
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!assinaturaId || !UUID.test(assinaturaId) || !p || typeof p !== "object") return null;
+  if (e.tipo === "ASSINATURA_CANCELADA") {
+    const motivo = p.motivo === null || p.motivo === undefined ? null : texto(p.motivo, 300);
+    if (motivo === null && p.motivo != null) return null;
+    return { id, tipo: "ASSINATURA_CANCELADA", assinaturaId, criadoEm, payload: { motivo } };
+  }
+  const nivel = inteiro(p.nivel, 1, 99), valorCentavos = inteiro(p.valorCentavos, 1, 100_000_000);
+  const pagamentoId = idPagamento(p.pagamentoId), metodo = metodoOnline(p.metodo), pagoEm = data(p.pagoEm);
+  const forma = p.forma === "CARTAO" || p.forma === "PIX" ? p.forma : null;
+  const mpAssinatura = p.mpAssinatura === null || p.mpAssinatura === undefined ? null : idPagamento(p.mpAssinatura);
+  const c = p.cliente as Record<string, unknown> | undefined;
+  const nome = texto(c?.nome, 80), cpf = texto(c?.cpf, 11), email = texto(c?.email, 120), telefone = texto(c?.telefone, 20);
+  if (!nivel || !valorCentavos || !pagamentoId || !metodo || !pagoEm || !forma || (p.mpAssinatura != null && !mpAssinatura)) return null;
+  if (!nome || !cpf || !/^\d{11}$/.test(cpf) || !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !telefone || !/^\d{10,13}$/.test(telefone)) return null;
+  return {
+    id, tipo: "ASSINATURA_PAGA", assinaturaId, criadoEm,
+    payload: { nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone } },
+  };
+}
+
+function readCustomerEvent(
+  id: number, criadoEm: string, e: Record<string, unknown>,
+): CustomerEmailAddedEvent | CustomerSignedUpEvent | null {
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!p || typeof p !== "object") return null;
+  if (e.tipo === "CLIENTE_EMAIL_ADICIONADO") {
+    const customerId = texto(p.customerId, 64);
+    const email = emailTexto(p.email);
+    if (!customerId || !email) return null;
+    return { id, tipo: "CLIENTE_EMAIL_ADICIONADO", criadoEm, payload: { customerId, email } };
+  }
+  const name = texto(p.name, 80);
+  const cpf = texto(p.cpf, 11);
+  const email = emailTexto(p.email);
+  const phone = texto(p.phone, 20);
+  if (!name || !cpf || !/^\d{11}$/.test(cpf) || !email || !phone || !/^\d{10,13}$/.test(phone)) return null;
+  return { id, tipo: "CLIENTE_CADASTRADO", criadoEm, payload: { name, cpf, email, phone } };
+}
+
+function readReservationEvent(
+  id: number, criadoEm: string, e: Record<string, unknown>,
+): ReservationCreatedEvent | ReservationCancelledEvent | null {
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!p || typeof p !== "object") return null;
+  const reservationId = texto(p.reservationId, 64);
+  if (!reservationId || !UUID.test(reservationId)) return null;
+  if (e.tipo === "RESERVA_CANCELADA") {
+    const reason = p.reason === null || p.reason === undefined ? null : texto(p.reason, 300);
+    if (reason === null && p.reason != null) return null;
+    return { id, tipo: "RESERVA_CANCELADA", criadoEm, payload: { reservationId, reason } };
+  }
+  const customerEmail = emailTexto(p.customerEmail);
+  const tableId = p.tableId === null || p.tableId === undefined ? null : texto(p.tableId, 64);
+  const boardgameId = p.boardgameId === null || p.boardgameId === undefined ? null : texto(p.boardgameId, 64);
+  const startsAt = data(p.startsAt);
+  const endsAt = data(p.endsAt);
+  const people = inteiro(p.people, 1, 20);
+  const notes = p.notes === null || p.notes === undefined ? null : texto(p.notes, 200);
+  if (!customerEmail || (p.tableId != null && !tableId) || (p.boardgameId != null && !boardgameId)) return null;
+  if (!startsAt || !endsAt || Date.parse(endsAt) <= Date.parse(startsAt) || !people || (p.notes != null && !notes)) return null;
+  return {
+    id, tipo: "RESERVA_CRIADA", criadoEm,
+    payload: { reservationId, customerEmail, tableId, boardgameId, startsAt, endsAt, people, notes },
   };
 }
 
@@ -285,7 +585,12 @@ export function lerStatusPedido(v: unknown): StatusPedidoSite | null {
   const validoAte = textoOpcional(p.validoAte, 40);
   const motivo = textoOpcional(p.motivo, 300);
   if (validoAte === undefined || motivo === undefined) return null;
-  return { pedidoId: p.pedidoId, numeroPdv: p.numeroPdv, status: p.status as StatusSite, validoAte, motivo };
+  const totalPixCentavos = p.totalPixCentavos === undefined || p.totalPixCentavos === null ? p.totalPixCentavos : inteiro(p.totalPixCentavos, 1, 100_000_000);
+  if (totalPixCentavos === null && p.totalPixCentavos !== null) return null;
+  return {
+    pedidoId: p.pedidoId, numeroPdv: p.numeroPdv, status: p.status as StatusSite, validoAte, motivo,
+    ...(totalPixCentavos !== undefined ? { totalPixCentavos } : {}),
+  };
 }
 
 /** Confere um envio de estoque (POST /api/pdv-sync/estoque). null = recusa o envio inteiro. */
@@ -334,9 +639,136 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
     const acrescimo = inteiro(l?.acrescimoCartaoBp, 0, 5_000);
     const desconto = l?.descontoPixBp === undefined ? undefined : inteiro(l.descontoPixBp, 0, 5_000);
     if (acrescimo === null || desconto === null) return null;
-    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}) };
+    const planos = l?.planos === undefined ? undefined : lerPlanos(l.planos);
+    if (planos === null) return null;
+    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}) };
   }
-  return { pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos, ...(loja ? { loja } : {}) };
+  let assinaturasCanceladas: string[] | undefined;
+  if (e.assinaturasCanceladas !== undefined) {
+    if (!Array.isArray(e.assinaturasCanceladas) || e.assinaturasCanceladas.length > 1_000) return null;
+    if (!e.assinaturasCanceladas.every((id) => typeof id === "string" && UUID.test(id))) return null;
+    assinaturasCanceladas = e.assinaturasCanceladas as string[];
+  }
+  let saldosAssinaturas: SaldoAssinatura[] | undefined;
+  if (e.saldosAssinaturas !== undefined) {
+    if (!Array.isArray(e.saldosAssinaturas) || e.saldosAssinaturas.length > 5_000) return null;
+    saldosAssinaturas = [];
+    for (const raw of e.saldosAssinaturas as Record<string, unknown>[]) {
+      const inicio = typeof raw?.cicloInicio === "string" ? Date.parse(raw.cicloInicio) : NaN;
+      const fim = typeof raw?.cicloFim === "string" ? Date.parse(raw.cicloFim) : NaN;
+      const total = inteiro(raw?.inscricoesTotal, 0, 1_000), restantes = inteiro(raw?.inscricoesRestantes, 0, 1_000);
+      const consumacaoTotal = inteiro(raw?.consumacaoTotalCentavos, 0, 100_000_000), consumacaoRestante = inteiro(raw?.consumacaoRestanteCentavos, 0, 100_000_000);
+      if (typeof raw?.assinaturaId !== "string" || !UUID.test(raw.assinaturaId) || Number.isNaN(inicio) || Number.isNaN(fim)) return null;
+      if (total === null || restantes === null || consumacaoTotal === null || consumacaoRestante === null) return null;
+      saldosAssinaturas.push({
+        assinaturaId: raw.assinaturaId, cicloInicio: new Date(inicio).toISOString(), cicloFim: new Date(fim).toISOString(),
+        inscricoesTotal: total, inscricoesRestantes: restantes, consumacaoTotalCentavos: consumacaoTotal, consumacaoRestanteCentavos: consumacaoRestante,
+      });
+    }
+  }
+  const boardgames = e.boardgames === undefined ? undefined : parseBoardgamesSnapshot(e.boardgames);
+  const tables = e.tables === undefined ? undefined : parseTablesSnapshot(e.tables);
+  const customers = e.customers === undefined ? undefined : parseCustomersSnapshot(e.customers);
+  const reservations = e.reservations === undefined ? undefined : parseReservationsSnapshot(e.reservations);
+  if (boardgames === null || tables === null || customers === null || reservations === null) return null;
+  return {
+    pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos,
+    ...(loja ? { loja } : {}), ...(assinaturasCanceladas ? { assinaturasCanceladas } : {}),
+    ...(saldosAssinaturas ? { saldosAssinaturas } : {}),
+    ...(boardgames ? { boardgames } : {}),
+    ...(tables ? { tables } : {}),
+    ...(customers ? { customers } : {}),
+    ...(reservations ? { reservations } : {}),
+  };
+}
+
+function parseBoardgamesSnapshot(v: unknown): BoardgameSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 1_000) return null;
+  const out: BoardgameSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const id = texto(raw?.id, 64), slug = texto(raw?.slug, 120), name = texto(raw?.name, 120);
+    const players = texto(raw?.players, 40), tag = texto(raw?.tag, 80), publisher = texto(raw?.publisher, 120);
+    const sortOrder = inteiro(raw?.sortOrder, 0, 100_000);
+    const img = raw?.imageUrl;
+    const imageUrl = img === null
+      ? null
+      : typeof img === "string" && ((img.startsWith("https://") && img.length <= 500) || /^[a-z0-9._-]{1,120}$/i.test(img))
+        ? img
+        : undefined;
+    if (!id || !slug || !SLUG.test(slug) || !name || !players || !tag || !publisher || sortOrder === null || imageUrl === undefined) return null;
+    if (!BOARDGAME_CATEGORIES.includes(raw?.category as BoardgameCategorySite)) return null;
+    if (!BOARDGAME_STATUSES.includes(raw?.status as BoardgameStatusSite)) return null;
+    if (typeof raw?.visibleOnSite !== "boolean") return null;
+    out.push({
+      id, slug, name, category: raw.category as BoardgameCategorySite, players, tag, publisher,
+      imageUrl, status: raw.status as BoardgameStatusSite, visibleOnSite: raw.visibleOnSite, sortOrder,
+    });
+  }
+  return out;
+}
+
+function parseTablesSnapshot(v: unknown): TableSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 200) return null;
+  const out: TableSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const id = texto(raw?.id, 64), name = texto(raw?.name, 80), capacity = inteiro(raw?.capacity, 1, 100);
+    if (!id || !name || !capacity || typeof raw?.active !== "boolean") return null;
+    out.push({ id, name, capacity, active: raw.active });
+  }
+  return out;
+}
+
+function parseCustomersSnapshot(v: unknown): CustomerSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 20_000) return null;
+  const out: CustomerSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const customerId = texto(raw?.customerId, 64), firstName = texto(raw?.firstName, 80);
+    const cpfHash = typeof raw?.cpfHash === "string" && /^[0-9a-f]{64}$/.test(raw.cpfHash) ? raw.cpfHash : null;
+    const email = raw?.email === null ? null : emailTexto(raw?.email);
+    const phoneLast4 = raw?.phoneLast4 === null ? null : typeof raw?.phoneLast4 === "string" && /^\d{4}$/.test(raw.phoneLast4) ? raw.phoneLast4 : undefined;
+    if (!customerId || !firstName || !cpfHash || (email === null && raw?.email !== null) || phoneLast4 === undefined || typeof raw?.hasPhone !== "boolean") return null;
+    out.push({ customerId, cpfHash, firstName, email, phoneLast4, hasPhone: raw.hasPhone });
+  }
+  return out;
+}
+
+function parseReservationsSnapshot(v: unknown): ReservationSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 2_000) return null;
+  const out: ReservationSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const reservationId = texto(raw?.reservationId, 64), customerEmail = emailTexto(raw?.customerEmail);
+    const tableId = textoOpcional(raw?.tableId, 64), tableName = textoOpcional(raw?.tableName, 80);
+    const boardgameId = textoOpcional(raw?.boardgameId, 64), boardgameName = textoOpcional(raw?.boardgameName, 120);
+    const startsAt = data(raw?.startsAt), endsAt = data(raw?.endsAt);
+    const people = inteiro(raw?.people, 1, 50), reason = textoOpcional(raw?.reason, 300);
+    if (!reservationId || !UUID.test(reservationId) || !customerEmail || !RESERVATION_STATUSES.includes(raw?.status as ReservationStatusSite)) return null;
+    if (tableId === undefined || tableName === undefined || boardgameId === undefined || boardgameName === undefined || !startsAt || !endsAt || !people || reason === undefined) return null;
+    out.push({
+      reservationId, customerEmail, tableId, tableName, boardgameId, boardgameName,
+      status: raw.status as ReservationStatusSite, startsAt, endsAt, people, reason,
+    });
+  }
+  return out;
+}
+
+/** Confere a lista de planos do envio. null = inválida. */
+export function lerPlanos(v: unknown): PlanoFoto[] | null {
+  if (!Array.isArray(v) || v.length > 10) return null;
+  const out: PlanoFoto[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const nivel = inteiro(raw?.nivel, 1, 99), nome = texto(raw?.nome, 60), preco = inteiro(raw?.precoCentavos, 100, 10_000_000);
+    const inscricoes = inteiro(raw?.inscricoes, 0, 100), consumacao = inteiro(raw?.consumacaoCentavos, 0, 10_000_000), desconto = inteiro(raw?.descontoBp, 0, 5_000);
+    if (!nivel || !nome || !preco || inscricoes === null || consumacao === null || desconto === null) return null;
+    const weeklyBoardgameHours = raw?.weeklyBoardgameHours === undefined ? undefined : inteiro(raw.weeklyBoardgameHours, 0, 168);
+    const boardgameGuests = raw?.boardgameGuests === undefined ? undefined : inteiro(raw.boardgameGuests, 0, 20);
+    if (weeklyBoardgameHours === null || boardgameGuests === null) return null;
+    if (out.some((p) => p.nivel === nivel)) return null;
+    const plan: PlanoFoto = { nivel, nome, precoCentavos: preco, inscricoes, consumacaoCentavos: consumacao, descontoBp: desconto };
+    if (weeklyBoardgameHours !== undefined) plan.weeklyBoardgameHours = weeklyBoardgameHours;
+    if (boardgameGuests !== undefined) plan.boardgameGuests = boardgameGuests;
+    out.push(plan);
+  }
+  return out.sort((a, b) => a.nivel - b.nivel);
 }
 
 /** Confere as confirmações de eventos (POST /api/pdv-sync/eventos/ack). null = recusa o lote. */
@@ -348,7 +780,7 @@ export function lerResultados(v: unknown): ResultadoEvento[] | null {
     if (!inteiroMin(raw?.eventoId, 1)) return null;
     const pedido = raw.pedido === undefined || raw.pedido === null ? undefined : lerStatusPedido(raw.pedido);
     if (pedido === null) return null;
-    if (raw.status === "APLICADO" && pedido) out.push({ eventoId: raw.eventoId, status: "APLICADO", pedido });
+    if (raw.status === "APLICADO") out.push({ eventoId: raw.eventoId, status: "APLICADO", ...(pedido ? { pedido } : {}) });
     else if (raw.status === "RECUSADO" && textoExato(raw.motivo, 300)) out.push({ eventoId: raw.eventoId, status: "RECUSADO", motivo: raw.motivo, pedido });
     else return null;
   }

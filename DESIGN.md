@@ -79,7 +79,7 @@
 
 - Grid: 12-column conceptual container (`max-width: 1176px`), asymmetric 2-column hero and editorial splits, bento-style pricing board (featured Afternoon Pass + duo all-day passes + full-width hourly bar), and asymmetric 3-column boards with alternating card tilts and ticket perforations.
 - Spacing rhythm: Tight within component groups (`6px–12px` between kicker, heading, and meta); generous between sections (`clamp(4.5rem, 8vw, 7.5rem)` vertical padding).
-- Signature layout move: **Asymmetric Tabletop Stage & Ticket Boards** — Hero collage with rotated TCG cards + die + sticker on desktop, hidden completely (`display: none` on `.hero-stage` and `.about-note`) on mobile (`<= 800px`) to keep the vertical flow compact without empty dead space or excessive scrolling; Pricing and Agenda cards styled like physical arcade/tabletop passes with tabular numerals and subtle alternating tilts on interaction.
+- Signature layout move: **Asymmetric Tabletop Stage & Ticket Boards** — A warm paper panel presents the visit and agenda actions. On desktop, a cyan playmat frames stacked cards with the Jokenpo rabbit. At 800px and below, the card art is hidden and the location and opening hours stay visible. Pricing and agenda cards use the existing ticket treatment.
 - Density: Balanced | Scanning: Z-pattern in Hero, F-pattern in Pricing/Agenda/FAQ.
 - Responsive: Fluid `clamp()` typography and spacing with primary layout restack at `800px` and catalog grid step at `960px`. Verified down to `320px` width and `200%` zoom.
 
@@ -89,7 +89,7 @@
   - Primary (`.button-yellow`, `.button-pink`): solid brand fill, `--ink` text, `2px solid var(--ink)` border, hard offset shadow on hover (`translate(-2px, -2px)` + `7px 7px 0`), physical press (`scale(0.97)`).
   - Community CTA (`.button-community`): high-contrast dark green fill with crisp `--white` text and border so it stands out on `--ink` canvas.
   - Secondary / Filter chips (`.filter-btn`): `--ink-2` surface with `2px solid var(--ink-3)`, hover border highlight, active state filled with category color (`--white`, `--cyan`, `--yellow`, `--pink`) + hard offset shadow, `min-block-size: 44px`.
-- Navigation (`.site-header`): Single `<nav>` landmark; inline links on desktop with `scroll-target-group: auto` and `.target-current` / `[aria-current='true']` underline indicator; anchored dropdown menu on mobile (`<= 800px`) scaling from `transform-origin: top right`.
+- Navigation (`.site-header`): Single `<nav>` landmark; inline links on desktop with `scroll-target-group: auto` and `.target-current` / `[aria-current='true']` underline indicator; anchored dropdown menu at 900px and below with a separate, always visible Loja link when the CMS enables the shop.
 - Catalog cards (`.game-card`): Non-interactive `<article>` showcase cards (no stray `tabindex="0"` trap), white box-art stage with subtle inner frame, category pill badge, publisher kicker, and tabular player count.
 - Accordions (`.faq-item`): Native `<details>`/`<summary>` with `::details-content` intrinsic size transition (`interpolate-size: allow-keywords`), numbered badge, balanced `1.25rem 2.25rem 1.75rem 5.125rem` content padding with dashed divider, and an inline SVG `+` indicator whose path geometry (`M8 2.5v11M2.5 8h11`) is centered at `(8, 8)` so both closed (`+`) and open (`×` at 45deg) states remain optically centered.
 - Focus ring: `box-shadow: 0 0 0 2px var(--ink), 0 0 0 5px var(--yellow)` (follows `border-radius` cleanly on every control) with `outline: 2px solid transparent` fallback for `forced-colors: active`.
@@ -200,5 +200,12 @@
   11. Upgraded all interactive buttons, filter pills, and card CTAs to comfortable `>= 44px` touch targets and gated hover transforms behind `@media (hover: hover)`.
 
 ## Changelog
+
+### 2026-11-30 · The home page prioritizes planning an in-store visit
+
+- Intent review used the first-time mobile visitor and returning shopper as working audiences, based on the project brief. The home page leads with location and opening hours. The catalog has a direct link in the header.
+- PFD L0–L1. The opening view groups the store proposition, visit details, and two actions. Promotions follow this orientation.
+- PFD L2–L4. The catalog exposes result counts, a reset control, and shareable filters. Plans show the recurring charge and list store credit as a separate benefit. The comparison gives plans equal emphasis because the page has no popularity data.
+- The design evaluation used repository content and local interaction checks. Effects on visits and purchases require observation after release.
 
 - 2026-11-12: Applied complete landing page deslop, mobile vertical compaction, critical CSS inlining, font preloading, SVG disclosure geometric centering, answer padding expansion, watermarks-to-pseudoelements contrast fix, and standard `llms.txt` Markdown links, validating 100 Accessibility, 100 Best Practices, 100 SEO, 100 Agentic Browsing, and 98 Performance on Lighthouse.

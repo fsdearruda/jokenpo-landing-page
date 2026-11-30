@@ -1,8 +1,9 @@
 ---
-import { Image } from 'astro:assets';
+import { getImage, Image } from 'astro:assets';
 import { remoteImage } from '../lib/product-images';
+import ArrowIcon from './ArrowIcon.astro';
 import Icon from './Icon.astro';
-import { bannerFrame, isUpcoming, resolveBannerImage, type Banner } from '../lib/banners';
+import { bannerFrame, hasSlideArtwork, isUpcoming, resolveBannerImage, resolveSlideLink, type Banner } from '../lib/banners';
 
 interface Props {
 	banner: Banner;
@@ -18,13 +19,72 @@ interface Props {
 }
 
 const { banner, id, class: className, eager = false, sizes = '100vw', dated = true } = Astro.props;
-const { ratio, shape } = bannerFrame(banner);
+const { ratio, mobileRatio, shape } = bannerFrame(banner);
 const many = banner.slides.length > 1;
+const hasEditorial = banner.slides.some((slide) => !hasSlideArtwork(slide));
+// No artwork at all: the frame follows the text cards instead of an empty 3:1 picture frame
+const editorialOnly = banner.slides.every((slide) => !hasSlideArtwork(slide));
+const frameStyle = mobileRatio ? `--ratio: ${ratio}; --mobile-ratio: ${mobileRatio}` : `--ratio: ${ratio}`;
+
+const slides = await Promise.all(
+	banner.slides.map(async (slide, i) => {
+		const href = resolveSlideLink(banner, slide);
+		const external = Boolean(href && /^https?:/.test(href));
+		const loading: 'eager' | 'lazy' = eager && i === 0 ? 'eager' : 'lazy';
+		const desktopSrc = slide.src?.trim() ? resolveBannerImage(slide.src.trim()) : null;
+		const mobileSrc = slide.mobileSrc?.trim() ? resolveBannerImage(slide.mobileSrc.trim()) : null;
+
+		const desktopWidths =
+			desktopSrc && typeof desktopSrc !== 'string'
+				? (() => {
+						const w = [360, 540, 720, 1080, 1440].filter((size) => size <= desktopSrc.width);
+						return w.length ? w : [desktopSrc.width];
+					})()
+				: [];
+
+		let mobileSource: { srcset: string; type?: string } | null = null;
+		if (desktopSrc && mobileSrc) {
+			if (typeof mobileSrc === 'string') {
+				mobileSource = { srcset: mobileSrc };
+			} else if (!Astro.isPrerendered) {
+				const widths = [360, 540, 720, 1080].filter((size) => size <= mobileSrc.width);
+				const remote = remoteImage(mobileSrc.src, widths.length ? widths : [mobileSrc.width]);
+				mobileSource = { srcset: remote.srcset ?? remote.src };
+			} else {
+				const widths = [360, 540, 720, 1080].filter((size) => size <= mobileSrc.width);
+				const opt = await getImage({
+					src: mobileSrc,
+					widths: widths.length ? widths : [mobileSrc.width],
+					format: 'webp',
+					quality: 80,
+				});
+				mobileSource = { srcset: opt.srcSet.attribute, type: 'image/webp' };
+			}
+		}
+
+		return {
+			slide,
+			index: i,
+			href,
+			external,
+			eventLabel: slide.title?.trim() || banner.title,
+			loading,
+			desktopSrc,
+			desktopWidths,
+			mobileSource,
+		};
+	}),
+);
 ---
 
 <section
-	class:list={['promo-banner', `is-${shape}`, className]}
-	style={`--ratio: ${ratio}`}
+	class:list={[
+		'promo-banner',
+		`is-${shape}`,
+		{ 'has-editorial': hasEditorial, 'is-editorial-only': editorialOnly, 'has-mobile-art': Boolean(mobileRatio), 'has-controls': many },
+		className,
+	]}
+	style={frameStyle}
 	aria-roledescription={many ? 'carrossel' : undefined}
 	aria-label={banner.title}
 	data-banner
@@ -35,48 +95,80 @@ const many = banner.slides.length > 1;
 	data-interval={Math.max(3, banner.interval || 5) * 1000}
 >
 	<ul class="banner-track" id={`${id}-track`} role="list" aria-live={many ? 'off' : undefined}>
-		{banner.slides.map((slide, i) => {
-			const src = resolveBannerImage(slide.src);
-			const loading = eager && i === 0 ? 'eager' : 'lazy';
-			const img =
-				typeof src === 'string' ? (
-					<img src={src} alt={slide.alt} loading={loading} decoding="async" />
+		{slides.map(({ slide, index: i, href, external, eventLabel, loading, desktopSrc, desktopWidths, mobileSource }) => {
+			const artwork = desktopSrc ? (
+				typeof desktopSrc === 'string' ? (
+					<img src={desktopSrc} alt={slide.alt} loading={loading} decoding="async" />
 				) : !Astro.isPrerendered ? (
 					// Página sob demanda (ex.: /loja): o /_image do Astro não existe na Vercel
 					<img
-						{...remoteImage(src.src, [360, 540, 720, 1080, 1440].filter((w) => w <= src.width))}
+						{...remoteImage(desktopSrc.src, desktopWidths)}
 						sizes={sizes}
 						alt={slide.alt}
-						width={src.width}
-						height={src.height}
+						width={desktopSrc.width}
+						height={desktopSrc.height}
 						loading={loading}
 						decoding="async"
 						fetchpriority={loading === 'eager' ? 'high' : undefined}
 					/>
 				) : (
 					<Image
-						src={src}
+						src={desktopSrc}
 						alt={slide.alt}
-						widths={[360, 540, 720, 1080, 1440].filter((w) => w <= src.width)}
+						widths={desktopWidths}
 						sizes={sizes}
 						format="webp"
 						quality={80}
 						loading={loading}
 						fetchpriority={loading === 'eager' ? 'high' : undefined}
 					/>
-				);
+				)
+			) : null;
+
+			const content = artwork ? (
+				mobileSource ? (
+					<picture>
+						<source media="(max-width: 720px)" srcset={mobileSource.srcset} sizes="100vw" type={mobileSource.type} />
+						{artwork}
+					</picture>
+				) : (
+					artwork
+				)
+			) : (
+				<div class:list={['banner-editorial', `tone-${slide.tone || 'yellow'}`]}>
+					<div class="editorial-body">
+						{slide.eyebrow && <p class="eyebrow editorial-eyebrow">{slide.eyebrow}</p>}
+						<p class="editorial-title">{slide.title || banner.title}</p>
+						{slide.description && <p class="editorial-desc">{slide.description}</p>}
+					</div>
+					{href && (
+						<span class="button button-yellow editorial-cta">
+							<span>{slide.cta || banner.cta || 'Saiba mais'}</span>
+							<ArrowIcon direction={external ? 'up-right' : 'right'} size={16} />
+						</span>
+					)}
+				</div>
+			);
+
 			return (
 				<li
 					class="banner-slide"
 					aria-roledescription={many ? 'slide' : undefined}
 					aria-label={many ? `${i + 1} de ${banner.slides.length}` : undefined}
 				>
-					{banner.link ? (
-						<a href={banner.link} data-umami-event="banner" data-umami-event-banner={banner.title} {...(/^https?:/.test(banner.link) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>
-							{img}
+					{href ? (
+						<a
+							class="banner-slide-link"
+							href={href}
+							data-umami-event="banner"
+							data-umami-event-banner={eventLabel}
+							{...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+						>
+							{content}
+							{external && <span class="sr-only"> (abre em nova aba)</span>}
 						</a>
 					) : (
-						img
+						content
 					)}
 				</li>
 			);
@@ -254,11 +346,109 @@ const many = banner.slides.length > 1;
 		outline-offset: -4px;
 	}
 
+	.banner-slide a:focus-visible {
+		outline: 3px solid var(--yellow);
+		outline-offset: -5px;
+		box-shadow: inset 0 0 0 2px var(--ink);
+	}
+
+	.banner-slide picture {
+		display: block;
+		inline-size: 100%;
+		block-size: 100%;
+	}
+
 	.banner-slide :global(img) {
 		display: block;
 		inline-size: 100%;
 		block-size: 100%;
 		object-fit: cover;
+	}
+
+	/* Built-in Arcade 2.0 editorial slide while custom artwork is not uploaded */
+	.banner-editorial {
+		--slide-accent: var(--yellow);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1.5rem 2.25rem;
+		inline-size: 100%;
+		block-size: 100%;
+		padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 4vw, 3rem);
+		border-inline-start: 6px solid var(--slide-accent);
+		background-color: var(--ink-2);
+		background-image: radial-gradient(oklch(1 0 0 / 0.06) 1.5px, transparent 2px);
+		background-size: 22px 22px;
+		color: var(--white);
+	}
+
+	.promo-banner.has-controls .banner-editorial {
+		padding-block-end: 4.5rem;
+	}
+
+	.promo-banner.is-editorial-only {
+		inline-size: 100%;
+	}
+
+	.promo-banner.is-editorial-only .banner-track {
+		aspect-ratio: auto;
+	}
+
+	.promo-banner.is-editorial-only .banner-editorial {
+		min-block-size: 15rem;
+	}
+
+	.banner-editorial.tone-yellow {
+		--slide-accent: var(--yellow);
+	}
+
+	.banner-editorial.tone-cyan {
+		--slide-accent: var(--cyan);
+	}
+
+	.banner-editorial.tone-pink {
+		--slide-accent: var(--pink);
+	}
+
+	.editorial-body {
+		max-inline-size: 42rem;
+	}
+
+	.editorial-eyebrow {
+		margin: 0 0 0.625rem;
+		color: var(--slide-accent);
+	}
+
+	.editorial-title {
+		margin: 0 0 0.625rem;
+		font-family: var(--font-display);
+		font-size: clamp(1.5rem, 1rem + 2.2vw, 2.75rem);
+		font-weight: 400;
+		line-height: 0.96;
+		letter-spacing: -0.025em;
+		text-transform: uppercase;
+		text-wrap: balance;
+		color: var(--white);
+	}
+
+	.editorial-desc {
+		margin: 0;
+		color: var(--mist);
+		font-size: clamp(0.9375rem, 0.9rem + 0.2vw, 1.0625rem);
+		font-weight: 600;
+		line-height: 1.5;
+		text-wrap: pretty;
+	}
+
+	.editorial-cta {
+		flex-shrink: 0;
+	}
+
+	@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+		.banner-slide-link:hover .editorial-cta {
+			box-shadow: 7px 7px 0 var(--ink-3);
+			transform: translate(-2px, -2px);
+		}
 	}
 
 	.banner-controls {
@@ -344,9 +534,38 @@ const many = banner.slides.length > 1;
 		}
 	}
 
+	@media (max-width: 720px) {
+		.promo-banner.has-mobile-art {
+			inline-size: min(100%, calc(var(--max-h) * (var(--mobile-ratio))));
+		}
+
+		.promo-banner.has-mobile-art .banner-track {
+			aspect-ratio: var(--mobile-ratio);
+		}
+
+		.promo-banner.has-editorial .banner-track {
+			aspect-ratio: auto;
+		}
+
+		.banner-editorial {
+			flex-direction: column;
+			align-items: flex-start;
+			justify-content: center;
+			gap: 1rem;
+			min-block-size: 16.5rem;
+			padding: 1.25rem;
+		}
+
+		/* Just enough room under the text for the 44px controls, 10px from the bottom */
+		.promo-banner.has-controls .banner-editorial {
+			padding-block-end: 4.125rem;
+		}
+	}
+
 	@media (prefers-reduced-motion: reduce) {
 		.banner-dot::before,
-		.banner-btn {
+		.banner-btn,
+		.editorial-cta {
 			transition: none;
 		}
 	}
@@ -357,6 +576,9 @@ const many = banner.slides.length > 1;
 		}
 		.banner-dot[aria-current]::before {
 			background: Highlight;
+		}
+		.banner-editorial {
+			border-inline-start-color: Highlight;
 		}
 	}
 </style>

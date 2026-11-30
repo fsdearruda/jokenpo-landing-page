@@ -8,12 +8,64 @@
       "payload": {
         "numero": 12,
         "itens": [
-          { "produtoId": "cmw3sqnrz001tm2sk9mafrrox", "descricao": "Deck box completa", "quantidade": 1, "precoUnitarioCentavos": 5942 },
-          { "produtoId": "kit-turno", "descricao": "Kit Turno", "quantidade": 2, "precoUnitarioCentavos": 1000 }
+          {
+            "produtoId": "cmw3sqnrz001tm2sk9mafrrox",
+            "descricao": "Deck box completa",
+            "quantidade": 1,
+            "precoUnitarioCentavos": 5942
+          },
+          {
+            "produtoId": "kit-turno",
+            "descricao": "Kit Turno",
+            "quantidade": 2,
+            "precoUnitarioCentavos": 1000
+          }
         ],
         "nomeContato": "Ana Souza",
         "telefoneContato": "84999990000",
         "descontoPixBp": 500
+      }
+    },
+    {
+      "id": 8,
+      "tipo": "PAGAMENTO_APROVADO",
+      "pedidoId": "8a0c6f1e-0000-4000-8000-000000000001",
+      "criadoEm": "2026-11-28T11:20:00.000Z",
+      "payload": {
+        "pagamentoId": "PAY01JDQ7X3Y5Z8A9B0C1D2E3F4G5",
+        "valorCentavos": 7545,
+        "metodo": "PIX",
+        "pagoEm": "2026-11-28T11:19:30.000Z"
+      }
+    },
+    {
+      "id": 9,
+      "tipo": "ASSINATURA_PAGA",
+      "assinaturaId": "5b1d2c3e-0000-4000-8000-000000000002",
+      "criadoEm": "2026-11-28T12:00:00.000Z",
+      "payload": {
+        "nivel": 3,
+        "valorCentavos": 18000,
+        "pagamentoId": "1325000000",
+        "metodo": "CREDITO",
+        "forma": "CARTAO",
+        "pagoEm": "2026-11-28T11:59:00.000Z",
+        "mpAssinatura": "2c938084726fca480172750000000000",
+        "cliente": {
+          "nome": "Bia Lima",
+          "cpf": "52998224725",
+          "email": "bia@exemplo.com",
+          "telefone": "84999990001"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "tipo": "ASSINATURA_CANCELADA",
+      "assinaturaId": "5b1d2c3e-0000-4000-8000-000000000002",
+      "criadoEm": "2026-12-20T15:00:00.000Z",
+      "payload": {
+        "motivo": "Cancelada pelo membro no site"
       }
     }
   ]

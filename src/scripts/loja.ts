@@ -1,31 +1,17 @@
 /**
- * Comportamento da /loja no navegador: sacola (localStorage `jokenpo:sacola`), filtros, pedido no site ou pelo
- * WhatsApp e acompanhamento do pedido. A página passa os dados pelos atributos `data-*` do `.shop`.
+ * /loja in the browser: the bag (localStorage `jokenpo:sacola`) in a drawer on every screen size, filters, live
+ * stock, and the way out: checkout page (/loja/finalizar) or, with the store offline, the WhatsApp message.
+ * The page passes its data in the `data-*` attributes of `.shop`.
  */
-import { initBotId } from 'botid/client/core';
 import { formatPrice, pixPrice, type PaymentRules } from '../lib/catalog';
 import { registrar } from './analytics';
-import {
-	ehEstoque,
-	ehFalta,
-	ehPedido,
-	erroDa,
-	gravarPedido,
-	gravarSacola,
-	lerPedido,
-	lerSacola,
-	type Line,
-	type OrderStatus,
-	type SavedOrder,
-} from './sacola';
+import { ehEstoque, gravarSacola, lerSacola, SACOLA_KEY, type Line } from './sacola';
 
 const root = document.querySelector<HTMLElement>('.shop');
 if (root) {
 	const $ = <T extends Element = HTMLElement>(selector: string, scope: ParentNode = root) =>
 		scope.querySelector<T>(selector)!;
 	const mode = root.dataset.pdvMode;
-	// Pedido no site: o BotID (Vercel) marca o POST do pedido para a rota barrar robôs que seguram estoque
-	if (root.dataset.orderApi) initBotId({ protect: [{ path: '/api/pdv/pedidos', method: 'POST' }] });
 	const maxQty = Number(root.dataset.maxQty) || 5;
 	const lowStock = Number(root.dataset.lowStock) || 3;
 	const optional = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector);
@@ -37,14 +23,6 @@ if (root) {
 			return { descontoPixBp: 0 };
 		}
 	})();
-	/** Total do pedido no Pix: desconto sobre o preço de cada item gravado no pedido (o preço do PDV é o do cartão). */
-	const orderPix = (o: SavedOrder) => {
-		// O desconto do momento do pedido (gravado nele) vale mesmo que a loja mude o desconto depois
-		const regras: PaymentRules = typeof o.descontoPixBp === 'number' ? { descontoPixBp: o.descontoPixBp } : payment;
-		return o.itens.every((item) => item.precoUnitarioCentavos)
-			? o.itens.reduce((sum, item) => sum + pixPrice(item.precoUnitarioCentavos!, regras) * item.quantidade, 0)
-			: pixPrice(o.totalCentavos, regras);
-	};
 	/** Com desconto no Pix, o total vem nos dois meios. */
 	const totalSentence = (pix: number, card: number) =>
 		card > pix ? `${formatPrice(pix)} no Pix ou ${formatPrice(card)} no cartão` : formatPrice(card);
@@ -59,10 +37,10 @@ if (root) {
 	const cartEmpty = $('[data-role="cart-empty"]');
 	const cartFoot = $('[data-role="cart-foot"]');
 	const bar = $<HTMLButtonElement>('[data-role="cart-bar"]');
+	const headerBag = document.querySelector<HTMLButtonElement>('button[data-header-bag]');
 	const lineTpl = $<HTMLTemplateElement>('[data-role="line-template"]');
 	const backdrop = $('[data-role="cart-backdrop"]');
 	const announce = $('[data-role="announce"]');
-	const drawerQuery = window.matchMedia('(max-width: 1023px)');
 
 	const info = (id: string) => {
 		const card = cards.get(id)!;
@@ -88,8 +66,10 @@ if (root) {
 	};
 
 	/* Persistência local: a sacola sobrevive a um recarregamento. */
-	const save = () => void gravarSacola([...cart.values()]);
+	// name and price go with the line, for the checkout summary (the server re-prices the order)
+	const save = () => void gravarSacola([...cart.values()].map((line) => ({ ...line, title: info(line.id).title, price: info(line.id).price })));
 	const restore = () => {
+		cart.clear();
 		lerSacola().forEach((line) => {
 			if (!cards.has(line.id)) return;
 			const qty = Math.min(line.qty, limit(line.id));
@@ -165,10 +145,12 @@ if (root) {
 		const li = lineTpl.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
 		li.dataset.id = line.id;
 		li.querySelector('.line-name')!.textContent = title;
-		li.querySelector('.line-unit')!.textContent = `${formatPrice(price)} cada`;
+		// lines use the Pix price, like the total below them (the card total has its own line)
+		const unit = pixPrice(price, payment);
+		li.querySelector('.line-unit')!.textContent = unit < price ? `${formatPrice(unit)} no Pix` : `${formatPrice(unit)} cada`;
 		li.querySelector('.line-qty')!.setAttribute('aria-label', `Quantidade de ${title}`);
 		li.querySelector('.line-qty-value')!.textContent = String(line.qty);
-		li.querySelector('.line-price')!.textContent = formatPrice(price * line.qty);
+		li.querySelector('.line-price')!.textContent = formatPrice(unit * line.qty);
 		const [minus, plus] = li.querySelectorAll<HTMLButtonElement>('.step-btn');
 		minus.setAttribute('aria-label', `Tirar uma unidade de ${title}`);
 		plus.setAttribute('aria-label', `Adicionar mais uma unidade de ${title}`);
@@ -222,10 +204,10 @@ if (root) {
 		const cardLine = optional('[data-role="cart-card"]');
 		if (cardLine) {
 			cardLine.hidden = card <= cents;
-			cardLine.replaceChildren('no Pix · ou ', Object.assign(document.createElement('strong'), { textContent: formatPrice(card) }), ' no cartão');
+			cardLine.replaceChildren('ou ', Object.assign(document.createElement('strong'), { textContent: formatPrice(card) }), ' no cartão');
 		}
 		cartList.replaceChildren(...[...cart.values()].map(lineTemplate));
-		cartEmpty.hidden = !empty || Boolean(order); // com pedido aberto, o painel do pedido ocupa o lugar
+		cartEmpty.hidden = !empty;
 		cartFoot.hidden = empty;
 		$('[data-role="cart-count"]').textContent = empty ? '' : `(${items})`;
 		$('[data-role="cart-total"]').textContent = formatPrice(cents);
@@ -233,15 +215,7 @@ if (root) {
 		$('[data-role="bar-count"]').textContent = String(items);
 		$('[data-role="bar-total"]').textContent = formatPrice(cents);
 		bar.setAttribute('aria-label', `Ver sacola: ${plural(items, 'item', 'itens')}, ${formatPrice(cents)}`);
-		bar.hidden = empty && !order;
-		if (empty && order) {
-			$('[data-role="bar-count"]').textContent = `#${order.numero}`;
-			$('[data-role="bar-total"]').textContent = formatPrice(order.totalCentavos);
-			bar.querySelector('.cart-bar-label')!.textContent = 'Ver pedido';
-			bar.setAttribute('aria-label', `Ver pedido número ${order.numero}`);
-		} else {
-			bar.querySelector('.cart-bar-label')!.textContent = 'Ver sacola';
-		}
+		bar.hidden = empty;
 		cards.forEach(syncCard);
 		const message = optional('[data-role="message"]');
 		const link = optional<HTMLAnchorElement>('[data-role="whatsapp-link"]');
@@ -252,16 +226,36 @@ if (root) {
 		}
 	}
 
-	/* Gaveta no celular, coluna fixa no desktop */
+	/* Bag drawer for all screen sizes. */
 	let drawerOpen = false;
+	let drawerTrigger: HTMLButtonElement | undefined;
+	/**
+	 * Modal drawer: everything outside it (header, the rest of the shop, footer, chat button) becomes inert, so
+	 * keyboard and screen reader focus stay inside. Walks up from the drawer, marking each ancestor's siblings
+	 * (the backdrop and the live announcer stay active).
+	 */
+	let inertedOutside: HTMLElement[] = [];
+	const setOutsideInert = (on: boolean) => {
+		inertedOutside.forEach((el) => (el.inert = false));
+		inertedOutside = [];
+		if (!on) return;
+		for (let node: HTMLElement | null = cartEl; node && node !== document.body; node = node.parentElement) {
+			for (const sibling of node.parentElement?.children ?? []) {
+				if (sibling !== node && sibling instanceof HTMLElement && !sibling.inert && sibling !== backdrop && !sibling.matches('[aria-live]')) {
+					sibling.inert = true;
+					inertedOutside.push(sibling);
+				}
+			}
+		}
+	};
 	const syncDrawer = () => {
-		const isDrawer = drawerQuery.matches;
-		const open = isDrawer && drawerOpen;
+		const open = drawerOpen;
 		cartEl.classList.toggle('is-open', open);
-		cartEl.inert = isDrawer && !drawerOpen;
+		cartEl.inert = !open;
 		backdrop.hidden = !open;
 		bar.setAttribute('aria-expanded', String(open));
 		document.documentElement.classList.toggle('cart-locked', open);
+		setOutsideInert(open);
 		if (open) {
 			cartEl.setAttribute('role', 'dialog');
 			cartEl.setAttribute('aria-modal', 'true');
@@ -270,8 +264,10 @@ if (root) {
 			cartEl.removeAttribute('aria-modal');
 		}
 	};
-	const openDrawer = () => {
-		if (!drawerOpen) registrar('sacola-abrir');
+	const openDrawer = (trigger?: HTMLButtonElement) => {
+		if (drawerOpen) return;
+		registrar('sacola-abrir');
+		drawerTrigger = trigger;
 		drawerOpen = true;
 		syncDrawer();
 		$<HTMLButtonElement>('[data-role="cart-close"]').focus();
@@ -280,53 +276,121 @@ if (root) {
 		if (!drawerOpen) return;
 		drawerOpen = false;
 		syncDrawer();
-		if (!bar.hidden) bar.focus();
+		if (drawerTrigger && !drawerTrigger.hidden) drawerTrigger.focus();
+		else (headerBag ?? bar).focus();
 	};
-	bar.addEventListener('click', openDrawer);
+	bar.addEventListener('click', () => openDrawer(bar));
+	headerBag?.addEventListener('click', () => openDrawer(headerBag));
 	backdrop.addEventListener('click', closeDrawer);
 	$('[data-role="cart-close"]').addEventListener('click', closeDrawer);
 	document.addEventListener('keydown', (event) => {
 		if (event.key === 'Escape') closeDrawer();
 	});
-	drawerQuery.addEventListener('change', () => {
-		drawerOpen = false;
-		syncDrawer();
-	});
 
-	/* Filtro por categoria e, nas cartas avulsas, por jogo, coleção, condição e idioma */
-	const filterButtons = [...root.querySelectorAll<HTMLButtonElement>('.filter-btn')];
-	const cartaSelects = [...root.querySelectorAll<HTMLSelectElement>('[data-carta-filtro]')];
-	let category = 'all';
-	const applyFilters = () => {
-		const carta = cartaSelects.filter((s) => s.value).map((s) => [s.dataset.cartaFiltro!, s.value] as const);
-		let visible = 0;
-		root.querySelectorAll<HTMLElement>('.product-grid > li').forEach((item) => {
-			// Com filtro de carta ativo, produto que não é carta sai da lista
-			const show =
-				(category === 'all' || item.dataset.category === category) &&
-				carta.every(([campo, valor]) => item.dataset[campo] === valor);
-			item.hidden = !show;
-			if (show) visible += 1;
+	const catalogTools = optional('[data-catalog-tools]');
+	if (catalogTools) {
+		const filterButtons = [...catalogTools.querySelectorAll<HTMLButtonElement>('.filter-btn[data-filter]')];
+		const cardFilters = optional<HTMLDetailsElement>('[data-card-filters]');
+		const selects = [...catalogTools.querySelectorAll<HTMLSelectElement>('[data-carta-filtro]')];
+		const search = $<HTMLInputElement>('[data-product-search]');
+		const clearSearch = $<HTMLButtonElement>('[data-clear-search]');
+		const clear = $<HTMLButtonElement>('[data-clear-filters]');
+		const status = $('#filter-status');
+		const noResults = $('[data-no-results]');
+		const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+		const products = [...root.querySelectorAll<HTMLElement>('.product-grid > li')].map((item) => ({
+			item,
+			title: normalize($('.product-card', item).dataset.title ?? ''),
+		}));
+		let category = 'all';
+
+		const applyFilters = () => {
+			const terms = normalize(search.value.trim()).split(/\s+/);
+			const attributes = selects.flatMap((select) =>
+				select.value ? [[select.dataset.cartaFiltro!, select.value] as const] : [],
+			);
+			let visible = 0;
+			for (const { item, title } of products) {
+				const show =
+					(category === 'all' || item.dataset.category === category) &&
+					attributes.every(([field, value]) => item.dataset[field] === value) &&
+					terms.every((term) => title.includes(term));
+				item.hidden = !show;
+				if (show) visible += 1;
+			}
+			for (const button of filterButtons) {
+				const active = button.dataset.filter === category;
+				button.classList.toggle('is-active', active);
+				button.setAttribute('aria-pressed', String(active));
+			}
+			status.textContent = plural(visible, 'produto encontrado', 'produtos encontrados');
+			noResults.hidden = visible > 0;
+			clearSearch.hidden = search.value.length === 0;
+			clear.hidden = category === 'all' && !search.value.trim() && attributes.length === 0;
+		};
+
+		const restoreFilters = () => {
+			const params = new URLSearchParams(location.search);
+			const requestedCategory = params.get('categoria');
+			category = filterButtons.some((button) => button.dataset.filter === requestedCategory)
+				? requestedCategory!
+				: 'all';
+			search.value = (params.get('q') ?? params.get('busca') ?? '').slice(0, search.maxLength);
+			for (const select of selects) {
+				select.value = params.get(select.dataset.cartaFiltro!) ?? '';
+				if (select.selectedIndex < 0) select.selectedIndex = 0;
+			}
+			if (cardFilters && selects.some((select) => select.value)) cardFilters.open = true;
+			applyFilters();
+		};
+
+		const updateFilters = (method: 'pushState' | 'replaceState') => {
+			const url = new URL(location.href);
+			url.searchParams.delete('busca');
+			const values = [
+				['q', search.value.trim()],
+				['categoria', category === 'all' ? '' : category],
+				...selects.map((select) => [select.dataset.cartaFiltro!, select.value]),
+			];
+			for (const [key, value] of values) {
+				if (value) url.searchParams.set(key, value);
+				else url.searchParams.delete(key);
+			}
+			if (url.href !== location.href) history[method](history.state, '', url);
+			applyFilters();
+		};
+
+		search.addEventListener('input', () => updateFilters('replaceState'));
+		clearSearch.addEventListener('click', () => {
+			search.value = '';
+			search.focus();
+			updateFilters('replaceState');
 		});
-		$('#filter-status').textContent = `Mostrando ${plural(visible, 'produto', 'produtos')}.`;
-	};
-	filterButtons.forEach((button) => {
-		button.addEventListener('click', () => {
-			category = button.dataset.filter ?? 'all';
-			registrar('loja-filtro', { tipo: 'categoria', valor: category });
-			filterButtons.forEach((b) => {
-				b.classList.toggle('is-active', b === button);
-				b.setAttribute('aria-pressed', String(b === button));
+		clear.addEventListener('click', () => {
+			category = 'all';
+			search.value = '';
+			for (const select of selects) select.value = '';
+			search.focus();
+			updateFilters('replaceState');
+		});
+		for (const button of filterButtons) {
+			button.addEventListener('click', () => {
+				category = button.dataset.filter ?? 'all';
+				registrar('loja-filtro', { tipo: 'categoria', valor: category });
+				updateFilters('replaceState');
 			});
-			applyFilters();
-		});
-	});
-	cartaSelects.forEach((select) =>
-		select.addEventListener('change', () => {
-			if (select.value) registrar('loja-filtro', { tipo: select.dataset.cartaFiltro ?? 'carta', valor: select.value });
-			applyFilters();
-		}),
-	);
+		}
+		for (const select of selects) {
+			select.addEventListener('change', () => {
+				if (select.value) registrar('loja-filtro', { tipo: select.dataset.cartaFiltro ?? 'carta', valor: select.value });
+				updateFilters('pushState');
+			});
+		}
+
+		restoreFilters();
+		catalogTools.hidden = false;
+		window.addEventListener('popstate', restoreFilters);
+	}
 
 	/** Redesenha o bloco de preço quando o PDV manda um preço novo. */
 	const paintPrice = (card: HTMLElement) => {
@@ -373,6 +437,7 @@ if (root) {
 	};
 
 	/* Envio pelo WhatsApp (modo sem PDV): a sacola fica até o cliente esvaziar, caso precise reenviar. */
+	optional('[data-role="checkout-link"]')?.addEventListener('click', () => registrar('checkout-iniciar', { itens: totals().items }));
 	optional('[data-role="whatsapp-link"]')?.addEventListener('click', () => {
 		$('[data-role="cart-sent"]').hidden = false;
 	});
@@ -385,258 +450,6 @@ if (root) {
 		$('#cart-heading').focus();
 	});
 
-	/* Pedido pelo site (modo com PDV): a loja confirma o estoque e o pagamento é combinado no WhatsApp. */
-	const ORDER_TEXT: Record<OrderStatus, (o: SavedOrder) => string> = {
-		AGUARDANDO_CONFIRMACAO: () =>
-			'Recebido! A loja confere o estoque assim que o sistema da loja estiver ligado e as unidades ficam guardadas pra você enquanto isso.',
-		PAGAMENTO_PENDENTE: (o) =>
-			`Separado! Pague por Pix no WhatsApp até ${deadline(o.validoAte)}. Depois disso as unidades voltam pra loja.`,
-		PAGO: () => 'Pagamento recebido. É só passar na loja 24 pra retirar.',
-		ENTREGUE: () => 'Entregue. Bom jogo!',
-		RECUSADO: () => 'Esse não deu: algum item acabou antes de a loja confirmar. Chama a gente no WhatsApp que a gente vê uma alternativa.',
-		CANCELADO: (o) => `A loja cancelou este pedido${o.motivo ? ` (${o.motivo})` : ''}.`,
-		EXPIRADO: (o) =>
-			o.motivo?.includes('não confirmou')
-				? 'A loja não conseguiu confirmar a tempo e o pedido expirou. Se ainda quiser, é só pedir de novo.'
-				: 'O prazo de 48 h pra pagar acabou e as unidades voltaram pra loja. Se ainda quiser, é só pedir de novo.',
-	};
-	const FINAL: OrderStatus[] = ['ENTREGUE', 'RECUSADO', 'CANCELADO', 'EXPIRADO'];
-	let order: SavedOrder | null = null;
-	let pollTimer: number | undefined;
-
-	function deadline(iso: string | null) {
-		if (!iso) return 'o prazo combinado';
-		return new Intl.DateTimeFormat('pt-BR', {
-			weekday: 'long',
-			day: '2-digit',
-			month: '2-digit',
-			hour: '2-digit',
-			minute: '2-digit',
-			timeZone: 'America/Fortaleza',
-		}).format(new Date(iso));
-	}
-
-	/* Armazenamento bloqueado: o pedido continua valendo, só não reaparece ao recarregar. */
-	const saveOrder = () => void gravarPedido(order);
-
-	function renderOrder() {
-		const panel = optional('[data-role="order-status"]');
-		if (!panel) return;
-		panel.hidden = !order;
-		if (!order) return;
-		$('[data-role="order-number"]', panel).textContent = String(order.numero);
-		const state = $('[data-role="order-state"]', panel);
-		state.dataset.state = order.status;
-		state.textContent = ORDER_TEXT[order.status](order);
-		$('[data-role="order-items"]', panel).replaceChildren(
-			...order.itens.map((item) => {
-				const li = document.createElement('li');
-				li.textContent = `${item.quantidade}x ${item.descricao}`;
-				return li;
-			}),
-			Object.assign(document.createElement('li'), { className: 'order-total', textContent: `Total ${totalSentence(orderPix(order), order.totalCentavos)}` }),
-		);
-		const text =
-			order.status === 'RECUSADO'
-				? `Oi, Jokenpo! O pedido #${order.numero} do site não tinha estoque. Tem alguma alternativa?`
-				: `Oi, Jokenpo! Fiz o pedido #${order.numero} no site (total ${totalSentence(orderPix(order), order.totalCentavos)}). Como faço o pagamento?`;
-		const whatsapp = $<HTMLAnchorElement>('[data-role="order-whatsapp"]', panel);
-		whatsapp.href = `https://wa.me/${root!.dataset.whatsapp}?text=${encodeURIComponent(text)}`;
-		whatsapp.hidden = order.status === 'PAGO' || order.status === 'ENTREGUE';
-		$('[data-role="order-whatsapp-label"]', panel).textContent =
-			order.status === 'RECUSADO' ? 'Falar com a loja' : 'Combinar o pagamento';
-		$('[data-role="order-dismiss"]', panel).textContent = FINAL.includes(order.status) ? 'Fechar' : 'Fechar e fazer outro pedido';
-	}
-
-	async function pollOrder() {
-		window.clearTimeout(pollTimer);
-		if (!order || FINAL.includes(order.status)) return;
-		if (document.visibilityState === 'visible') {
-			try {
-				const response = await fetch(`/api/pdv/pedidos/${order.id}`, { headers: { accept: 'application/json' } });
-				if (response.status === 404) {
-					order = null;
-				} else if (response.ok) {
-					const data: unknown = await response.json();
-					if (!ehPedido(data)) throw new Error('resposta inesperada');
-					const changed = data.status !== order.status;
-					order = { ...order, status: data.status, validoAte: data.validoAte, motivo: data.motivo };
-					if (changed) announce.textContent = `Pedido ${order.numero}: ${ORDER_TEXT[order.status](order)}`;
-				}
-				saveOrder();
-				renderOrder();
-				render();
-			} catch {
-				/* Sem rede: tenta de novo no próximo ciclo. */
-			}
-		}
-		pollTimer = window.setTimeout(pollOrder, 20_000);
-	}
-	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'visible') void pollOrder();
-	});
-
-	const orderForm = optional<HTMLFormElement>('[data-role="order-form"]');
-	if (orderForm) {
-		const errorEl = $('[data-role="order-error"]', orderForm);
-		const submit = $<HTMLButtonElement>('[data-role="order-submit"]', orderForm);
-		const nameInput = $<HTMLInputElement>('#order-name', orderForm);
-		const phoneInput = $<HTMLInputElement>('#order-phone', orderForm);
-		const showError = (message: string, field?: HTMLInputElement) => {
-			errorEl.textContent = message;
-			errorEl.hidden = false;
-			[nameInput, phoneInput].forEach((input) => input.toggleAttribute('aria-invalid', input === field));
-			if (field) {
-				field.setAttribute('aria-describedby', 'order-error');
-				field.focus();
-			}
-		};
-		errorEl.id = 'order-error';
-		// Começou a preencher o pedido (o formulário fica dentro da sacola, não há etapa de checkout)
-		orderForm.addEventListener('focusin', () => registrar('pedido-iniciar'), { once: true });
-		const falhou = (codigo: string) => registrar('pedido-erro', { codigo });
-
-		/* Máscara do WhatsApp: (84) 9 0000-0000 ou (84) 3333-4444, mantendo o cursor no lugar. */
-		const formatPhone = (raw: string) => {
-			let d = raw.replace(/\D/g, '');
-			if (d.length > 11 && d.startsWith('55')) d = d.slice(2);
-			d = d.slice(0, 11);
-			if (d.length === 0) return '';
-			if (d.length <= 2) return `(${d}`;
-			const ddd = `(${d.slice(0, 2)}) `;
-			const rest = d.slice(2);
-			// Celular começa com 9: já formata como (84) 9 0000-0000 enquanto digita
-			if (rest[0] === '9') {
-				const body = rest.slice(1);
-				if (!body) return `${ddd}9`;
-				return `${ddd}9 ${body.slice(0, 4)}${body.length > 4 ? `-${body.slice(4)}` : ''}`;
-			}
-			if (rest.length > 4) return `${ddd}${rest.slice(0, 4)}-${rest.slice(4)}`;
-			return `${ddd}${rest}`;
-		};
-		// Apagar logo depois de um separador apaga o dígito anterior, senão a máscara devolve o separador
-		phoneInput.addEventListener('beforeinput', (event) => {
-			const { selectionStart: start, selectionEnd: end, value } = phoneInput;
-			if (event.inputType !== 'deleteContentBackward' || start === null || start !== end || start === 0) return;
-			if (/\d/.test(value[start - 1])) return;
-			let i = start - 1;
-			while (i >= 0 && !/\d/.test(value[i])) i--;
-			if (i < 0) return;
-			event.preventDefault();
-			const digitsBefore = value.slice(0, i).replace(/\D/g, '').length;
-			const formatted = formatPhone(value.slice(0, i) + value.slice(start));
-			phoneInput.value = formatted;
-			let pos = 0;
-			for (let seen = 0; pos < formatted.length && seen < digitsBefore; pos++) if (/\d/.test(formatted[pos])) seen++;
-			phoneInput.setSelectionRange(pos, pos);
-		});
-		phoneInput.addEventListener('input', () => {
-			const caret = phoneInput.selectionStart ?? phoneInput.value.length;
-			const digitsBefore = phoneInput.value.slice(0, caret).replace(/\D/g, '').length;
-			const formatted = formatPhone(phoneInput.value);
-			if (formatted === phoneInput.value) return;
-			phoneInput.value = formatted;
-			let pos = 0;
-			for (let seen = 0; pos < formatted.length && seen < digitsBefore; pos++) if (/\d/.test(formatted[pos])) seen++;
-			phoneInput.setSelectionRange(pos, pos);
-		});
-
-		orderForm.addEventListener('submit', async (event) => {
-			event.preventDefault();
-			errorEl.hidden = true;
-			const nome = nameInput.value.trim();
-			const telefone = formatPhone(phoneInput.value).replace(/\D/g, '');
-			if (nome.length < 2) {
-				falhou('NOME');
-				return showError('Coloca seu nome pra gente achar o pedido no balcão.', nameInput);
-			}
-			if (telefone.length < 10) {
-				falhou('TELEFONE');
-				return showError('Coloca um WhatsApp com DDD, tipo (84) 9 0000-0000.', phoneInput);
-			}
-
-			submit.disabled = true;
-			submit.textContent = 'Enviando…';
-			try {
-				const response = await fetch('/api/pdv/pedidos', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json', accept: 'application/json' },
-					body: JSON.stringify({
-						nomeContato: nome,
-						telefoneContato: telefone,
-						itens: [...cart.values()].map((line) => ({ produtoId: line.id, quantidade: line.qty })),
-					}),
-				});
-				const data = await response.json().catch(() => null);
-				if (!response.ok) {
-					const erro = erroDa(data);
-					falhou(erro?.codigo ?? `HTTP_${response.status}`);
-					if (erro?.codigo === 'ESTOQUE_INSUFICIENTE' || erro?.codigo === 'ITEM_INVALIDO') {
-						// Atualiza o estoque dos itens que faltaram e ajusta a sacola
-						if (Array.isArray(erro.detalhes)) {
-							erro.detalhes.filter(ehFalta).forEach(({ produtoId, disponivel }) => {
-								const card = cards.get(produtoId);
-								if (card) card.dataset.stock = String(disponivel);
-							});
-							cart.forEach((line) => {
-								const max = limit(line.id);
-								if (max === 0) cart.delete(line.id);
-								else if (line.qty > max) line.qty = max;
-							});
-							save();
-							render();
-						}
-						return showError(`${erro.mensagem ?? 'Um item acabou.'} A sacola foi ajustada: confere e tenta de novo.`);
-					}
-					if (erro?.codigo === 'CONTATO_INVALIDO') return showError(erro.mensagem ?? 'Confere seu nome e WhatsApp.', phoneInput);
-					if ((erro?.codigo === 'MUITAS_TENTATIVAS' || erro?.codigo === 'LIMITE_PEDIDOS' || erro?.codigo === 'LOJA_OFFLINE' || erro?.codigo === 'ACESSO_NEGADO') && erro.mensagem) return showError(erro.mensagem);
-					return showError('Não deu pra enviar agora. Tenta de novo em instantes ou chama a gente no WhatsApp.');
-				}
-				if (!ehPedido(data)) throw new Error('resposta inesperada');
-				const created = data;
-				const unidades = created.itens.reduce((soma, item) => soma + item.quantidade, 0);
-				// Valor no cartão (o preço do PDV); o Pix e o pagamento de fato ficam no PDV
-				registrar('pedido-criado', { itens: unidades, revenue: created.totalCentavos / 100, currency: 'BRL' });
-				order = {
-					id: created.id,
-					numero: created.numero,
-					status: created.status,
-					itens: created.itens,
-					totalCentavos: created.totalCentavos,
-					validoAte: created.validoAte,
-					motivo: created.motivo,
-					descontoPixBp: created.descontoPixBp ?? null,
-				};
-				saveOrder();
-				cart.clear();
-				save();
-				orderForm.reset();
-				render();
-				renderOrder();
-				$('#order-title').focus();
-				void pollOrder();
-			} catch {
-				falhou('SEM_CONEXAO');
-				showError('Sem conexão. Confere sua internet e tenta de novo.');
-			} finally {
-				submit.disabled = false;
-				submit.textContent = 'Fazer pedido';
-			}
-		});
-
-		$('[data-role="order-dismiss"]').addEventListener('click', () => {
-			window.clearTimeout(pollTimer);
-			order = null;
-			saveOrder();
-			renderOrder();
-			render();
-			announce.textContent = 'Pedido fechado nesta tela. Ele continua valendo na loja.';
-			$('#cart-heading').focus();
-		});
-
-		order = lerPedido();
-	}
-
 	// Com pedido no site, a vitrine atualiza estoque e preço ao vivo.
 	if (mode === 'live') {
 		const schedule = (cb: () => void) =>
@@ -646,9 +459,12 @@ if (root) {
 
 	restore();
 	render();
-	renderOrder();
+	window.addEventListener('storage', (event) => {
+		if (event.key !== SACOLA_KEY && event.key !== null) return;
+		restore();
+		render();
+	});
 	syncDrawer();
-	// Vindo da página do produto (/loja#sacola): no celular a sacola é gaveta, então abre
-	if (location.hash === '#sacola' && drawerQuery.matches) openDrawer();
-	if (order) void pollOrder();
+	// coming from a product page (/loja#sacola): open the bag
+	if (location.hash === '#sacola') openDrawer();
 }

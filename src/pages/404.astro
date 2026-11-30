@@ -1,11 +1,13 @@
 ---
 import { site as siteData } from '../lib/content';
 import ArrowIcon from '../components/ArrowIcon.astro';
+import Icon from '../components/Icon.astro';
 import Analytics from '../components/Analytics.astro';
 import '../styles/fonts.css';
 import '../styles/global.css';
 
 export const prerender = true;
+const whatsappHref = `https://wa.me/${siteData.contact.whatsapp.replace(/\D/g, '')}`;
 ---
 
 <!doctype html>
@@ -24,10 +26,20 @@ export const prerender = true;
 				<p class="eyebrow">ERRO 404</p>
 				<h1>ESSA PÁGINA<br /><span>SAIU DA MESA.</span></h1>
 				<p class="not-found-lead">O endereço que você acessou não existe ou foi movido.</p>
-				<a class="button button-yellow" href="/">
-					<span>Voltar para a Jokenpo</span>
-					<ArrowIcon direction="right" size={16} />
-				</a>
+				<div class="not-found-actions">
+					<a class="button button-yellow" href="/">
+						<span>Voltar para a Jokenpo</span>
+						<ArrowIcon direction="right" size={16} />
+					</a>
+					<div class="not-found-links">
+						<a class="not-found-link" href="/loja">Ver a loja</a>
+						<a class="not-found-link" href="/#agenda">Agenda</a>
+						<a class="not-found-link" href={whatsappHref} target="_blank" rel="noopener noreferrer">
+							<Icon name="simple-icons:whatsapp" size={16} />
+							<span>WhatsApp</span><span class="sr-only"> (abre em nova aba)</span>
+						</a>
+					</div>
+				</div>
 			</div>
 		</main>
 		<Analytics />
@@ -66,5 +78,42 @@ export const prerender = true;
 		font-size: 1.0625rem;
 		font-weight: 600;
 		line-height: 1.65;
+	}
+
+	.not-found-actions {
+		display: grid;
+		gap: 1.25rem;
+		justify-items: start;
+	}
+
+	.not-found-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.625rem;
+	}
+
+	.not-found-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		min-block-size: 44px;
+		padding: 0.5rem 1rem;
+		border: 2px solid var(--ink-3);
+		border-radius: var(--radius-pill);
+		background: var(--ink);
+		color: var(--white);
+		font-size: 0.875rem;
+		font-weight: 600;
+		line-height: 1.2;
+		transition:
+			border-color var(--duration-fast) var(--ease-out),
+			transform var(--duration-fast) var(--ease-out);
+	}
+
+	@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+		.not-found-link:hover {
+			border-color: var(--cyan);
+			transform: translate(-1px, -1px);
+		}
 	}
 </style>

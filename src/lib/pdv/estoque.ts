@@ -77,6 +77,7 @@ export const lojaOffline = ({ vistaEm, estoqueEm }: ContatoLoja, agora = Date.no
 
 /** Ordem do pedido no site. RECUSADO, CANCELADO, EXPIRADO e ENTREGUE encerram: depois deles nada muda. */
 const ORDEM_STATUS: Record<StatusPedido, number> = {
+	AGUARDANDO_PAGAMENTO: 0,
 	AGUARDANDO_CONFIRMACAO: 0,
 	PAGAMENTO_PENDENTE: 1,
 	PAGO: 2,
@@ -97,3 +98,7 @@ export const podeMudarStatus = (atual: StatusPedido, novo: StatusPedido) =>
 /** Pedido esperando a loja além do prazo conta como expirado, mesmo antes da faxina gravar. */
 export const expirouSemConfirmacao = (status: StatusPedido, criadoEm: Date, prazoHoras: number, agora = Date.now()) =>
 	status === 'AGUARDANDO_CONFIRMACAO' && agora - criadoEm.getTime() > prazoHoras * 3_600_000;
+
+/** Checkout order not paid within `minutos` counts as expired, even before the cleanup writes it. */
+export const expirouSemPagamento = (status: StatusPedido, criadoEm: Date, minutos: number, agora = Date.now()) =>
+	status === 'AGUARDANDO_PAGAMENTO' && agora - criadoEm.getTime() > minutos * 60_000;

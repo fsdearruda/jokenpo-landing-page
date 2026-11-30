@@ -1,7 +1,12 @@
 /**
  * Contrato da integração com o PDV (ponto de venda).
  *
- * Ciclo de um pedido do site:
+ * Checkout (pay-first, the current flow):
+ * 0. `AGUARDANDO_PAGAMENTO`: created by the checkout; the site holds the units for `MINUTOS_PARA_PAGAR` while the
+ *    customer pays at Mercado Pago. Nothing goes to the store PC yet. Not paid in time: `EXPIRADO`.
+ *    Paid: `PAGO` right away (the store PC then takes the stock; sold out there = refund and `RECUSADO`).
+ *
+ * Older flow (store confirms first, then the customer pays), still understood for orders created before:
  * 1. `AGUARDANDO_CONFIRMACAO`: criado aqui; a loja ainda não conferiu o estoque
  *    (o PC da loja pode estar desligado ou sem internet). As unidades ficam seguras no site.
  * 2. O PC da loja recebe o pedido e separa o estoque: `PAGAMENTO_PENDENTE`, com 48 h para
@@ -13,6 +18,7 @@
 import { MAX_ITENS_POR_PEDIDO, type CartaFoto, type PromocaoFoto } from './sync';
 
 export type StatusPedido =
+	| 'AGUARDANDO_PAGAMENTO'
 	| 'AGUARDANDO_CONFIRMACAO'
 	| 'PAGAMENTO_PENDENTE'
 	| 'PAGO'
@@ -58,6 +64,8 @@ export interface CriarPedidoInput {
 	itens: ItemPedidoInput[];
 	nomeContato: string;
 	telefoneContato: string;
+	/** Required by Mercado Pago for the payer; the receipt goes there. */
+	emailContato: string;
 }
 
 export interface ItemPedido {
@@ -83,16 +91,25 @@ export interface PedidoPublico {
 	criadoEm: string;
 	/** Desconto no Pix (centésimos de %) do momento do pedido; null = pedido antigo (vale o desconto atual). */
 	descontoPixBp: number | null;
+	/** Total no Pix confirmado pela loja (o que o site cobra online). null = a loja ainda não mandou. */
+	totalPixCentavos?: number | null;
+	/** Dá para pagar no Pix pelo site agora (loja separou, pagamento online ligado, prazo com folga). */
+	pagavelOnline?: boolean;
+	/** Checkout order: until when it can still be paid (the units are held until then). */
+	pagarAte?: string | null;
 }
 
 export type PdvErrorCode =
 	| 'ITEM_INVALIDO'
 	| 'ESTOQUE_INSUFICIENTE'
 	| 'CONTATO_INVALIDO'
+	| 'DADOS_INVALIDOS'
 	| 'PEDIDO_NAO_ENCONTRADO'
 	| 'STATUS_INVALIDO'
 	| 'LIMITE_PEDIDOS'
-	| 'LOJA_OFFLINE';
+	| 'LOJA_OFFLINE'
+	| 'PAGAMENTO_RECUSADO'
+	| 'NAO_AUTORIZADO';
 
 export class PdvError extends Error {
 	constructor(
@@ -113,13 +130,16 @@ export interface PdvClient {
 	buscarPorSlug(slug: string): Promise<ProdutoCatalogo | null>;
 	/** `origem.ipHash` (hash do IP, nunca o IP) limita pedidos em aberto por aparelho. */
 	criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string }): Promise<PedidoPublico>;
-	buscarPedido(id: string): Promise<PedidoPublico>;
+	/** `aceitaPagamentoOnline`: o Mercado Pago está configurado (o pedido diz se dá para pagar no Pix pelo site). */
+	buscarPedido(id: string, aceitaPagamentoOnline?: boolean): Promise<PedidoPublico>;
 }
 
 // ─── Regras do pedido ───────────────────────────────────
 
 // Limites e prazos do protocolo: definidos no contrato (cópia do PDV, ver scripts/sync-contract.mjs)
 export { MAX_ITENS_POR_PEDIDO, MAX_QUANTIDADE_POR_ITEM, PRAZO_CONFIRMACAO_HORAS, PRAZO_PAGAMENTO_HORAS } from './sync';
+/** How long a checkout order holds the units while the customer pays (the Pix lasts 30 min). */
+export const MINUTOS_PARA_PAGAR = 35;
 /** Pedidos em aberto (aguardando a loja ou o pagamento) por WhatsApp e por IP. */
 export const MAX_ABERTOS_POR_TELEFONE = 2;
 export const MAX_ABERTOS_POR_IP = 3;
@@ -130,10 +150,14 @@ export function validarPedido(input: CriarPedidoInput) {
 	let telefone = String(input.telefoneContato ?? '').replace(/\D/g, '');
 	if (telefone.length >= 12 && telefone.startsWith('55')) telefone = telefone.slice(2);
 	if (nome.length < 2 || nome.length > 80) {
-		throw new PdvError('CONTATO_INVALIDO', 'Informe um nome com 2 a 80 caracteres.');
+		throw new PdvError('CONTATO_INVALIDO', 'Informe um nome com 2 a 80 caracteres.', 400, { campo: 'nome' });
 	}
 	if (!/^[1-9]{2}9?\d{8}$/.test(telefone)) {
-		throw new PdvError('CONTATO_INVALIDO', 'Informe um WhatsApp com DDD.');
+		throw new PdvError('CONTATO_INVALIDO', 'Informe um telefone ou WhatsApp com DDD.', 400, { campo: 'telefone' });
+	}
+	const email = String(input.emailContato ?? '').trim().toLowerCase();
+	if (email.length > 120 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+		throw new PdvError('CONTATO_INVALIDO', 'Informe um e-mail válido.', 400, { campo: 'email' });
 	}
 	if (!Array.isArray(input.itens) || input.itens.length === 0) {
 		throw new PdvError('ITEM_INVALIDO', 'A sacola está vazia.');
@@ -150,7 +174,7 @@ export function validarPedido(input: CriarPedidoInput) {
 	if (quantidades.size > MAX_ITENS_POR_PEDIDO) {
 		throw new PdvError('ITEM_INVALIDO', `No máximo ${MAX_ITENS_POR_PEDIDO} produtos diferentes por pedido.`);
 	}
-	return { nome, telefone, quantidades };
+	return { nome, telefone, email, quantidades };
 }
 
 /** Primeiro nome e só os 4 últimos dígitos do telefone: o suficiente para conferir no balcão. */

@@ -1,0 +1,244 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Icon from '../../components/Icon.astro';
+import Retirada from '../../components/loja/Retirada.astro';
+import { site } from '../../lib/content';
+
+// Order page (/loja/pedido?id=…): status after the checkout, and the link to come back to. Filled in by the script.
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+
+const whatsappNumber = site.contact.whatsapp.replace(/\D/g, '');
+---
+
+<BaseLayout title="Pedido | Jokenpo" description="Acompanhe seu pedido na loja Jokenpo." path="/loja/pedido" robots="noindex, nofollow">
+	<div class="pedido" data-pedido data-whatsapp={whatsappNumber}>
+		<p class="pedido-voltar">
+			<a href="/loja"><Icon name="lucide:chevron-left" size={16} weight={3} /> Voltar para a loja</a>
+		</p>
+
+		<div class="form-panel pedido-carregando" data-role="carregando">
+			<p class="loading-row" role="status">
+				<span class="loading-spinner" aria-hidden="true"></span>
+				<span>Carregando pedido…</span>
+			</p>
+			<div class="pedido-demora" data-role="carregando-ajuda" role="status" hidden>
+				<p>Está demorando mais que o normal.</p>
+				<div class="pedido-acoes">
+					<button type="button" class="button button-yellow" data-role="tentar-novamente">Tentar de novo</button>
+					<a class="button button-pink" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">
+						<Icon name="simple-icons:whatsapp" size={18} />
+						<span>Falar no WhatsApp</span><span class="sr-only"> (abre em nova aba)</span>
+					</a>
+				</div>
+			</div>
+		</div>
+
+		<div class="form-panel pedido-erro" data-role="erro" role="alert" tabindex="-1" hidden>
+			<h1 data-role="erro-titulo">Pedido não encontrado</h1>
+			<p data-role="erro-texto">Confira o link recebido ou fale com a loja.</p>
+			<a class="button button-yellow" data-role="whatsapp" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">
+				Falar no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
+			</a>
+		</div>
+
+		<div class="pedido-grid" data-role="conteudo" hidden>
+			<section class="form-panel pedido-status" aria-labelledby="pedido-titulo">
+				<p class="pedido-numero" data-role="numero"></p>
+				<h1 id="pedido-titulo" tabindex="-1" data-role="titulo"></h1>
+				<p class="pedido-texto" data-role="texto" role="status"></p>
+
+				<div class="pix" data-role="pix" hidden>
+					<img class="pix-qr" data-role="pix-qr" width="220" height="220" alt="QR Code do Pix" />
+					<div class="form-field">
+						<label for="pix-codigo">Código Pix copia e cola</label>
+						<textarea class="form-input pix-codigo" id="pix-codigo" data-role="pix-codigo" rows="3" readonly spellcheck="false"></textarea>
+					</div>
+					<button type="button" class="button button-yellow form-submit" data-role="pix-copiar">Copiar código</button>
+				</div>
+
+				<div class="pedido-acoes" data-role="acoes"></div>
+			</section>
+
+			<aside class="form-panel" aria-labelledby="itens-titulo">
+				<h2 id="itens-titulo">Itens</h2>
+				<ul class="pedido-itens" data-role="itens" role="list"></ul>
+				<p class="pedido-total" data-role="total"></p>
+				<Retirada />
+			</aside>
+		</div>
+	</div>
+</BaseLayout>
+
+<script>
+	import '../../scripts/pedido';
+</script>
+
+<style>
+	.pedido {
+		max-width: 1080px;
+		margin-inline: auto;
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
+	}
+
+	.pedido-voltar {
+		margin: 0 0 0.75rem;
+	}
+
+	.pedido-voltar a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-block-size: 44px;
+		color: var(--mist);
+		font-weight: 600;
+		text-underline-offset: 3px;
+	}
+
+	.pedido-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
+		align-items: start;
+	}
+
+	@media (min-width: 900px) {
+		.pedido-grid {
+			grid-template-columns: minmax(0, 1fr) 22rem;
+			gap: 1.5rem;
+		}
+	}
+
+	[data-role='conteudo'][hidden],
+	[data-role='erro'][hidden],
+	[data-role='carregando'][hidden],
+	[data-role='carregando-ajuda'][hidden],
+	.pix[hidden] {
+		display: none;
+	}
+
+	.pedido-carregando,
+	.pedido-demora {
+		display: grid;
+		gap: 1rem;
+		justify-items: start;
+	}
+
+	.pedido-carregando > *,
+	.pedido-demora > * {
+		margin: 0;
+	}
+
+	.loading-row {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.625rem;
+		font-weight: 600;
+	}
+
+	.loading-spinner {
+		flex: none;
+		inline-size: 1.125rem;
+		block-size: 1.125rem;
+		border: 2.5px solid oklch(0.82 0.01 285);
+		border-top-color: var(--ink);
+		border-radius: 50%;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.loading-spinner {
+			animation: pedido-spin 0.8s linear infinite;
+		}
+	}
+
+	@keyframes pedido-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	.pedido-status,
+	.pedido-erro {
+		display: grid;
+		gap: 1rem;
+		justify-items: start;
+	}
+
+	.pedido-erro:focus {
+		outline: none;
+	}
+
+	.pedido-status > *,
+	.pedido-erro > * {
+		margin: 0;
+	}
+
+	.pedido-numero {
+		color: var(--ink-muted);
+		font-size: 0.875rem;
+		font-weight: 600;
+	}
+
+	h1 {
+		font-size: clamp(1.75rem, 1.25rem + 2vw, 2.5rem);
+		line-height: 1.05;
+	}
+
+	h1:focus {
+		outline: none;
+	}
+
+	.pedido-texto {
+		max-inline-size: 36rem;
+		font-size: 1rem;
+		line-height: 1.5;
+	}
+
+	.pix {
+		display: grid;
+		gap: 1rem;
+		inline-size: 100%;
+		max-inline-size: 26rem;
+	}
+
+	.pix-qr {
+		justify-self: center;
+		inline-size: min(220px, 100%);
+		block-size: auto;
+		aspect-ratio: 1;
+		image-rendering: pixelated;
+	}
+
+	.pix-codigo {
+		font-size: 0.875rem;
+		line-height: 1.35;
+		overflow-wrap: anywhere;
+		resize: none;
+	}
+
+	.pedido-acoes {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+	}
+
+	.pedido-acoes:empty {
+		display: none;
+	}
+
+	.pedido-itens {
+		display: grid;
+		gap: 0.5rem;
+		margin: 0 0 0.75rem;
+		padding: 0;
+		list-style: none;
+		font-size: 0.875rem;
+	}
+
+	.pedido-total {
+		margin: 0 0 1.25rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid oklch(0.88 0.01 285);
+		font-weight: 700;
+	}
+</style>

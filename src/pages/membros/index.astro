@@ -1,0 +1,814 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Icon from '../../components/Icon.astro';
+import { planosDoSite } from '../../lib/assinaturas';
+import { site as siteData } from '../../lib/content';
+import { SITE_URL } from '../../lib/site-url';
+import type { PlanoFoto } from '../../lib/pdv/sync';
+
+// Sob demanda: planos e preços vêm do PDV (sincronização), não do deploy.
+export const prerender = false;
+
+let planos: PlanoFoto[] = [];
+let assinaturaOnline = false;
+try {
+	({ planos, assinaturaOnline } = await planosDoSite());
+	Astro.response.headers.set('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
+} catch {
+	// Banco fora do ar: 503 sem cache (a CDN segue com a última página boa)
+	Astro.response.status = 503;
+	Astro.response.headers.set('Cache-Control', 'no-store');
+}
+
+const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
+const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2 }).format(c / 100);
+const cores = ['yellow', 'cyan', 'pink'] as const;
+const guestLabel = (count: number) => (count === 1 ? '1 pessoa adicional' : `${count} pessoas adicionais`);
+const whatsappTexto = encodeURIComponent('Oi, Jokenpo! Quero saber da assinatura.');
+const membershipContact = `https://wa.me/${whatsappNumber}?text=${whatsappTexto}`;
+const hasBoardgameHours = planos.some((plan) => (plan.weeklyBoardgameHours ?? 0) > 0);
+const hasGuests = planos.some((plan) => (plan.weeklyBoardgameHours ?? 0) > 0 && (plan.boardgameGuests ?? 0) > 0);
+const hasDiscount = planos.some((plan) => plan.descontoBp > 0);
+const regras: { id?: string; note?: string; lead: string; text: string }[] = [
+	{
+		id: 'regra-torneios',
+		note: '1',
+		lead: 'Inscrições em torneios:',
+		text: 'Use nos torneios semanais de Pokémon, Yu-Gi-Oh! ou One Piece. No balcão, informe seu nome ou CPF. Cada inscrição conta integralmente para a premiação.',
+	},
+	{
+		lead: 'Horas de boardgame:',
+		text: 'Válidas toda semana para jogar na loja com os acompanhantes incluídos no plano. Horas não usadas na semana não acumulam para a semana seguinte.',
+	},
+	{ lead: 'Consumação na loja:', text: 'Válida para lanches, bebidas e produtos da loja. Não pode ser usada para pagar a mensalidade.' },
+	{
+		lead: 'Validade de 1 mês:',
+		text: 'Cada pagamento vale por 1 mês a partir da data em que foi pago. Inscrições e consumação não usadas vencem ao final do mês.',
+	},
+	{ lead: 'Desconto não acumulativo:', text: 'O desconto de 5% do JokenPro não soma com promoções nem com o desconto do Pix; vale sempre o maior desconto.' },
+	{ lead: 'Cancele quando quiser:', text: 'Na página minha assinatura, após entrar; o mês pago segue válido e compras pelo site têm reembolso em até 7 dias.' },
+	{ lead: 'Assinatura no balcão:', text: 'Você também pode assinar e renovar diretamente na loja com cartão, Pix ou dinheiro.' },
+];
+
+const jsonLd = planos.length
+	? [
+			{
+				'@type': 'OfferCatalog',
+				'@id': `${SITE_URL}/membros#planos`,
+				name: 'Assinatura Jokenpo',
+				itemListElement: planos.map((p) => ({
+					'@type': 'Offer',
+					name: p.nome,
+					description: `${p.inscricoes} inscrições em torneios semanais, ${brl(p.consumacaoCentavos)} de consumação por mês${p.weeklyBoardgameHours ? `, ${p.weeklyBoardgameHours}h de boardgame por semana${p.boardgameGuests ? ` com ${guestLabel(p.boardgameGuests)}` : ''}` : ''}${p.descontoBp ? ` e ${p.descontoBp / 100}% de desconto nas compras` : ''}.`,
+					price: (p.precoCentavos / 100).toFixed(2),
+					priceCurrency: 'BRL',
+					seller: { '@id': `${SITE_URL}/#store` },
+				})),
+			},
+		]
+	: [];
+---
+
+<BaseLayout
+	title="Assinatura Jokenpo | JokenPlay, JokenPlus e JokenPro"
+	description="Tenha mais vantagens na Jokenpo: torneios semanais, horas de boardgame toda semana e parte da mensalidade de volta em consumação na loja."
+	path="/membros"
+	jsonLd={jsonLd}
+>
+	<div class="membros" data-membros>
+		<header class="membros-intro">
+			<h1>Assinatura <span>Jokenpo</span></h1>
+			<p class="membros-lead">Jogue boardgames e participe de torneios na Jokenpo, em Natal.</p>
+			<p class="member-access">Já tem um plano? <a href="/membros/entrar">Acessar minha assinatura</a></p>
+		</header>
+
+		{
+			planos.length === 0 ? (
+				<p class="membros-vazio">
+					Os planos não estão disponíveis agora. Pergunte{' '}
+					<a href={membershipContact} target="_blank" rel="noopener noreferrer">
+						no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
+					</a>
+					.
+				</p>
+			) : (
+				<section aria-labelledby="compare-plans">
+					<h2 id="compare-plans" class="comparison-title">Compare os planos</h2>
+					{!assinaturaOnline && (
+						<p class="signup-availability">
+							A assinatura pelo site está pausada. Assine no balcão da loja ou{' '}
+							<a href={membershipContact} target="_blank" rel="noopener noreferrer">
+								fale com a gente no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
+							</a>.
+						</p>
+					)}
+					<ul
+						class="plan-grid"
+						role="list"
+						style={`--benefit-rows: ${2 + Number(hasBoardgameHours) + Number(hasGuests) + Number(hasDiscount)}; --action-rows: ${Number(assinaturaOnline)};`}
+					>
+						{planos.map((plan, index) => {
+							const wordmark = /^(Joken)(Play|Plus|Pro)$/i.exec(plan.nome);
+							const boardgameHours = plan.weeklyBoardgameHours ?? 0;
+							const guests = boardgameHours > 0 ? (plan.boardgameGuests ?? 0) : 0;
+							return (
+								<li class:list={['plan-card', cores[index % cores.length]]}>
+									<header class="plan-ticket">
+										<h3 class="plan-name">
+											{wordmark ? <>{wordmark[1]}<span>{wordmark[2]}</span></> : plan.nome}
+										</h3>
+										<p class="plan-price"><strong>{brl(plan.precoCentavos)}</strong> <span>/ mês</span></p>
+									</header>
+									<dl class="plan-benefits">
+										<div>
+											<dt><span class="benefit-token"><Icon name="lucide:trophy" size={18} /></span><span>Inscrições em torneios por mês<a class="benefit-note" href="#regra-torneios"><span aria-hidden="true">1</span><span class="sr-only">Ver a regra das inscrições em torneios</span></a></span></dt>
+											<dd>{plan.inscricoes}</dd>
+										</div>
+										<div>
+											<dt><span class="benefit-token"><Icon name="lucide:cup-soda" size={18} /></span><span>Consumação por mês</span></dt>
+											<dd>{brl(plan.consumacaoCentavos)}</dd>
+										</div>
+										{hasBoardgameHours && (
+											<div class:list={{ off: boardgameHours <= 0 }}>
+												<dt><span class="benefit-token"><Icon name="lucide:dices" size={18} /></span><span>Boardgame por semana</span></dt>
+												<dd>{boardgameHours > 0 ? `${boardgameHours} h` : 'Não incluso'}</dd>
+											</div>
+										)}
+										{hasGuests && (
+											<div class:list={{ off: guests <= 0 }}>
+												<dt><span class="benefit-token"><Icon name="lucide:user-plus" size={18} /></span><span>Acompanhantes no boardgame</span></dt>
+												<dd>
+													{guests > 0 ? (
+														<span class="guest-count">
+															<Icon name="lucide:users" size={18} />
+															<span aria-hidden="true">+{guests}</span>
+															<span class="sr-only">{guestLabel(guests)}</span>
+														</span>
+													) : 'Não incluso'}
+												</dd>
+											</div>
+										)}
+										{hasDiscount && (
+											<div class:list={{ off: plan.descontoBp <= 0 }}>
+												<dt><span class="benefit-token"><Icon name="lucide:percent" size={18} /></span><span>Desconto em compras</span></dt>
+												<dd>{plan.descontoBp > 0 ? `${(plan.descontoBp / 100).toLocaleString('pt-BR')}%` : 'Não incluso'}</dd>
+											</div>
+										)}
+									</dl>
+									{assinaturaOnline && (
+										<a class="button plan-action" href="#assinar" data-plano={plan.nivel}>Escolher {plan.nome}</a>
+									)}
+								</li>
+							);
+						})}
+					</ul>
+					<p class="comparison-note">A consumação é um crédito para usar na loja. <a href="#regras">Ver regras dos planos</a></p>
+				</section>
+			)
+		}
+
+		{
+			planos.length > 0 && assinaturaOnline && (
+				<section class="assinar" id="assinar" aria-labelledby="assinar-titulo">
+					<form class="form-panel form-grid" method="post" data-role="form" novalidate>
+						<h2 id="assinar-titulo" tabindex="-1">Dados da assinatura</h2>
+						<p class="form-alert" id="m-erro" data-role="erro" role="alert" hidden></p>
+						<p class="form-sucesso" data-role="sucesso" role="status" hidden></p>
+						<div class="signup-choices">
+							<fieldset class="form-choices">
+								<legend class="form-legend">Plano</legend>
+								{planos.map((p) => (
+									<label class="form-choice">
+										<input type="radio" name="nivel" value={p.nivel} data-plan-name={p.nome} data-plan-price={brl(p.precoCentavos)} required checked={p.nivel === planos[0].nivel} />
+										<span>
+											{p.nome} · {brl(p.precoCentavos)}/mês
+										</span>
+									</label>
+								))}
+							</fieldset>
+							<fieldset class="form-choices">
+								<legend class="form-legend">Forma de pagamento</legend>
+								<label class="form-choice">
+									<input type="radio" name="forma" value="CARTAO" required />
+									<span>
+										<span class="icon-label">
+											<Icon name="lucide:credit-card" size={18} />
+											<span>Cartão de crédito</span>
+										</span>
+										<small><strong>Cobrança automática</strong> todo mês pelo Mercado Pago.</small>
+									</span>
+								</label>
+								<label class="form-choice">
+									<input type="radio" name="forma" value="PIX" required />
+									<span>
+										<span class="icon-label">
+											<Icon name="simple-icons:pix" size={18} />
+											<span>Pix mensal</span>
+										</span>
+										<small><strong>Pagamento manual</strong> a cada mês. Enviamos o link por e-mail 5 dias antes do vencimento.</small>
+									</span>
+								</label>
+							</fieldset>
+						</div>
+						<div class="signup-gate" data-role="gate" role="group" aria-labelledby="gate-titulo">
+							<p class="form-legend">Seus dados</p>
+							<h3 class="signup-gate-title" id="gate-titulo" tabindex="-1">Já é cliente da Jokenpo?</h3>
+							<p>Entre com o CPF ou e-mail do seu cadastro na loja. A assinatura fica ligada à sua conta.</p>
+							<div class="signup-gate-actions">
+								<a class="button button-yellow" data-role="gate-login" href="/membros/entrar?voltar=assinar">Entrar com CPF ou e-mail</a>
+								<button type="button" class="button" data-role="gate-new">É minha primeira vez</button>
+							</div>
+						</div>
+						<div class="signup-details" data-role="details" hidden>
+						<div class="signup-contact">
+							<p class="form-legend">Seus dados</p>
+							<p class="signup-account" data-role="signed-in" hidden>
+								<Icon name="lucide:check" size={18} />
+								<span>Assinando como <strong data-role="signed-in-name"></strong> (<span data-role="signed-in-email"></span>).</span>
+								<button type="submit" form="m-sair" class="link-botao">Não é você? Sair</button>
+							</p>
+							<p class="signup-account" data-role="new-note" hidden>Não encontramos esse CPF na loja. Preencha seus dados para assinar.</p>
+							<div class="form-field">
+								<label for="m-nome">Nome completo</label>
+								<input class="form-input" id="m-nome" name="nome" type="text" autocomplete="name" maxlength="80" required />
+							</div>
+							<div class="form-field">
+								<label for="m-cpf">CPF</label>
+								<input class="form-input" id="m-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14" required aria-describedby="m-cpf-ajuda" />
+								<p class="form-help" id="m-cpf-ajuda">Usado para identificar sua assinatura no balcão.</p>
+							</div>
+							<div class="form-field">
+								<label for="m-email">E-mail</label>
+								<input class="form-input" id="m-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="m-email-ajuda" />
+								<p class="form-help" id="m-email-ajuda">Você receberá neste e-mail o link pessoal para gerenciar sua assinatura.</p>
+							</div>
+							<div class="form-field">
+								<label for="m-telefone">Celular com DDD</label>
+								<input class="form-input" id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="16" required />
+							</div>
+						</div>
+						<div class="signup-review">
+							<p class="signup-review-head">
+								<span><strong data-role="chosen-plan">{planos[0].nome}</strong> · <span data-role="chosen-price">{brl(planos[0].precoCentavos)}</span>/mês</span>
+								<a class="signup-change-plan" href="#compare-plans">Trocar plano</a>
+							</p>
+							<p data-role="payment-terms">Escolha como você quer pagar.</p>
+						</div>
+						<div class="signup-confirm">
+							<label class="form-check">
+								<input type="checkbox" name="aceite" required />
+								<span>Concordo com a forma de pagamento e com as regras dos planos.</span>
+							</label>
+							<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar para o pagamento</button>
+							<p class="form-help">O pagamento é feito no Mercado Pago. A loja não tem acesso aos dados do seu cartão.</p>
+						</div>
+						</div>
+					</form>
+					<form id="m-sair" method="post" action="/api/membros/sair" hidden></form>
+				</section>
+			)
+		}
+
+		<section id="regras" class="regras" aria-labelledby="regras-titulo">
+			<h2 id="regras-titulo">Regras dos planos</h2>
+			<ul role="list">
+				{regras.map((r) => (
+					<li id={r.id}>
+						{r.note && <span class="rule-note" aria-hidden="true">{r.note}</span>}<b>{r.lead}</b> {r.text}
+					</li>
+				))}
+			</ul>
+		</section>
+
+		<p class="voltar">
+			<a href="/"><Icon name="lucide:chevron-left" size={16} weight={3} /> Voltar para o início</a>
+		</p>
+	</div>
+</BaseLayout>
+
+<script>
+	import '../../scripts/membros';
+</script>
+
+<style>
+	.membros {
+		max-width: 1120px;
+		margin-inline: auto;
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
+	}
+
+	.membros-intro {
+		margin-bottom: clamp(1.75rem, 4vw, 2.75rem);
+	}
+
+	@media (max-width: 600px) {
+		.membros-intro {
+			margin-bottom: 1.25rem;
+		}
+	}
+
+	.membros-intro h1 {
+		margin: 0.5rem 0 0.75rem;
+		font-size: clamp(2.5rem, 1.25rem + 4.5vw, 4.5rem);
+		line-height: 0.92;
+		text-wrap: balance;
+	}
+
+	.membros-intro h1 span {
+		color: var(--yellow);
+	}
+
+	.member-access {
+		margin-block: 0.75rem 0;
+		color: var(--mist);
+	}
+
+	.member-access a,
+	.comparison-note a {
+		display: inline-block;
+		padding-block: 0.375rem;
+		color: var(--cyan);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+
+	.membros-lead {
+		max-inline-size: 38rem;
+		margin: 0;
+		color: var(--mist);
+		font-size: clamp(1rem, 0.95rem + 0.25vw, 1.125rem);
+		font-weight: 600;
+		text-wrap: pretty;
+	}
+
+	.membros-vazio {
+		max-inline-size: 38rem;
+		color: var(--mist);
+		font-weight: 600;
+	}
+
+	.membros-vazio a,
+	.voltar a {
+		color: var(--cyan);
+		font-weight: 700;
+	}
+
+	/* Planos: fichas coloridas com sombra dura, levemente tortas como cartas na mesa */
+	.comparison-title {
+		margin-block-end: 1rem;
+		font-size: clamp(1.5rem, 1.1rem + 2vw, 2.5rem);
+	}
+
+	.signup-availability {
+		margin-block-end: 1rem;
+		max-inline-size: 44rem;
+	}
+
+	.signup-availability a {
+		color: var(--cyan);
+		text-decoration: underline;
+	}
+
+	.plan-grid {
+		display: grid;
+		gap: 1.25rem;
+		margin: 0 0 1rem;
+		padding: 0;
+		list-style: none;
+	}
+
+	.plan-card {
+		display: grid;
+		min-inline-size: 0;
+		border: 2px solid var(--ink-3);
+		border-radius: var(--radius-card);
+		background: var(--ink-2);
+		box-shadow: var(--shadow-hard-surface);
+	}
+
+	.plan-card.yellow { --plan-paper: var(--yellow); }
+	.plan-card.cyan { --plan-paper: var(--cyan); }
+	.plan-card.pink { --plan-paper: var(--pink); }
+
+	.plan-ticket {
+		padding: 1.25rem;
+		border-radius: calc(var(--radius-card) - 2px) calc(var(--radius-card) - 2px) 0 0;
+		border-block-end: 2px dashed var(--ink);
+		background: var(--plan-paper);
+		color: var(--ink);
+	}
+
+	.plan-name {
+		margin: 0 0 0.75rem;
+		font: 400 clamp(1.65rem, 1.25rem + 2vw, 2.75rem)/1.05 var(--font-display);
+		letter-spacing: -0.045em;
+		overflow-wrap: break-word;
+	}
+
+	/*
+	 * The outline grows each glyph by half its width on every side, so the hollow half is set slightly smaller
+	 * to keep its outer edge on the cap height and baseline of the solid half, with a small gap between them.
+	 */
+	@supports (-webkit-text-stroke: 1px black) {
+		.plan-name span {
+			margin-inline-start: 0.05em;
+			color: var(--plan-paper);
+			font-size: 0.95em;
+			-webkit-text-stroke: 2.5px var(--ink);
+			paint-order: stroke fill;
+		}
+	}
+
+	@media (forced-colors: active) {
+		.plan-name span {
+			color: CanvasText;
+			-webkit-text-stroke: 0;
+		}
+	}
+
+	.plan-price {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.25rem 0.5rem;
+		margin: 0;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.plan-price strong {
+		font-size: clamp(1.25rem, 1rem + 1vw, 1.875rem);
+		line-height: 1.15;
+	}
+
+	.plan-benefits {
+		margin: 0;
+		padding-inline: 1.25rem;
+		font-size: 0.875rem;
+	}
+
+	.plan-benefits div {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(4.5rem, auto);
+		align-items: center;
+		gap: 0.75rem;
+		padding-block: 0.75rem;
+		border-block-end: 1px solid var(--ink-3);
+	}
+
+	.guest-count {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+	}
+
+	.icon-label {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.5rem;
+	}
+
+	.icon-label :global(.icon) {
+		flex: none;
+		margin-block-start: 0.0625rem;
+	}
+
+	.plan-benefits dt {
+		display: flex;
+		align-items: center;
+		gap: 0.625rem;
+	}
+
+	/* A small token in the plan colour marks each benefit, so included perks read at a glance. */
+	.benefit-token {
+		display: grid;
+		flex: none;
+		place-items: center;
+		inline-size: 2rem;
+		block-size: 2rem;
+		border: 2px solid var(--ink);
+		border-radius: 0.5rem;
+		background: var(--plan-paper);
+		color: var(--ink);
+	}
+
+	.plan-benefits dd {
+		margin: 0;
+		color: var(--plan-paper);
+		text-align: end;
+		font: 400 clamp(1.0625rem, 1rem + 0.3vw, 1.25rem)/1.1 var(--font-display);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	.plan-benefits .off dt {
+		color: var(--mist-dim);
+	}
+
+	.plan-benefits .off .benefit-token {
+		border-color: var(--ink-3);
+		background: transparent;
+		color: var(--mist-dim);
+	}
+
+	.plan-benefits .off dd {
+		color: var(--mist-dim);
+		font: 400 0.875rem/1.3 var(--font-body);
+	}
+
+	@media (forced-colors: active) {
+		.benefit-token {
+			border-color: CanvasText;
+		}
+	}
+
+	@media (max-width: 600px) {
+		.plan-card .plan-ticket {
+			padding-block: 0.875rem;
+		}
+
+		.plan-name {
+			margin-block-end: 0.5rem;
+		}
+
+		.plan-benefits div {
+			padding-block: 0.5rem;
+		}
+
+		.plan-card .plan-action {
+			margin-block: 0.75rem;
+		}
+	}
+
+	@media (min-width: 800px) {
+		.plan-grid {
+			grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+		}
+
+		@supports (grid-template-rows: subgrid) {
+			.plan-grid,
+			.plan-card {
+				row-gap: 0;
+			}
+
+			.plan-card {
+				grid-row: span calc(1 + var(--benefit-rows) + var(--action-rows));
+				grid-template-rows: subgrid;
+				margin-block-end: 1.25rem;
+			}
+
+			.plan-benefits {
+				display: grid;
+				grid-row: span var(--benefit-rows);
+				grid-template-rows: subgrid;
+			}
+		}
+	}
+
+	.comparison-note {
+		margin: 0 0 clamp(1.5rem, 4vw, 3rem);
+		color: var(--mist);
+		font-size: 0.875rem;
+	}
+
+	.signup-review {
+		display: grid;
+		gap: 0.375rem;
+		padding: 1rem;
+		background: var(--surface-warm);
+		border-radius: var(--radius-card);
+		color: var(--ink);
+	}
+
+	.signup-review p {
+		margin: 0;
+	}
+
+	.signup-review-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.25rem 0.75rem;
+	}
+
+	.signup-change-plan {
+		display: inline-flex;
+		align-items: center;
+		min-block-size: 44px;
+		font-size: 0.875rem;
+		font-weight: 700;
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+
+	.plan-action {
+		margin: 1rem 1.25rem 1.25rem;
+		min-inline-size: 0;
+		background: var(--plan-paper);
+		text-align: center;
+	}
+
+	/* The details wrapper only toggles visibility: its children stay items of the form grid. */
+	.signup-details:not([hidden]) {
+		display: contents;
+	}
+
+	.signup-gate {
+		display: grid;
+		align-content: start;
+		gap: 0.75rem;
+		min-inline-size: 0;
+		padding: 1.25rem;
+		border: 2px dashed var(--mist-dim);
+		border-radius: var(--radius-card);
+	}
+
+	.signup-gate[hidden] {
+		display: none;
+	}
+
+	.signup-gate p:not(.form-legend) {
+		margin: 0;
+		color: var(--ink-muted);
+	}
+
+	.signup-gate-title {
+		margin: 0;
+		font: 400 clamp(1.375rem, 1.1rem + 1vw, 1.75rem)/1.1 var(--font-display);
+	}
+
+	.signup-gate-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		margin-block-start: 0.25rem;
+	}
+
+	.signup-gate-actions .button {
+		flex: 1 1 14rem;
+		justify-content: center;
+	}
+
+	.signup-gate-actions button.button {
+		background: var(--white);
+	}
+
+	.signup-account {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
+		margin: 0;
+		padding: 0.75rem 1rem;
+		border-inline-start: 4px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--surface-warm);
+		color: var(--ink);
+	}
+
+	.signup-contact .form-field[hidden],
+	.signup-account[hidden] {
+		display: none;
+	}
+
+	.signup-account :global(.icon) {
+		flex: none;
+	}
+
+	.link-botao {
+		min-block-size: 44px;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--ink);
+		font: 600 0.875rem/1 var(--font-body);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		cursor: pointer;
+	}
+
+	.signup-choices,
+	.signup-contact,
+	.signup-confirm {
+		display: grid;
+		align-content: start;
+		gap: 1rem;
+		min-inline-size: 0;
+	}
+
+	@media (min-width: 960px) {
+		.assinar form {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+			column-gap: clamp(1.5rem, 4vw, 3rem);
+		}
+
+		.assinar form > :is(h2, .form-alert, .form-sucesso) {
+			grid-column: 1 / -1;
+		}
+
+		.signup-review,
+		.signup-confirm {
+			border-block-start: 2px dashed var(--ink-3);
+			padding-block-start: 1.25rem;
+		}
+
+		.signup-review {
+			align-content: start;
+		}
+	}
+
+	.regras,
+	.assinar {
+		margin-bottom: clamp(2.5rem, 5vw, 3.5rem);
+	}
+
+	.regras {
+		max-inline-size: 44rem;
+	}
+
+	.regras h2 {
+		margin: 0 0 1rem;
+		font-size: clamp(2rem, 0.8rem + 4vw, 3rem);
+		line-height: 0.92;
+	}
+
+	.assinar h2:focus-visible {
+		outline: 2px solid var(--ink);
+		outline-offset: 4px;
+	}
+
+	.regras ul {
+		display: grid;
+		gap: 0.75rem;
+		margin: 0;
+		padding: 0;
+		color: var(--mist);
+		line-height: 1.6;
+		list-style: none;
+	}
+
+	.regras b {
+		color: var(--white);
+	}
+
+	.rule-note {
+		position: relative;
+		inset-block-start: -0.4em;
+		margin-inline-end: 0.25rem;
+		color: var(--yellow);
+		font: 400 0.8125rem/1 var(--font-display);
+	}
+
+	/* Arriving from the ¹ on a plan card: flash the rule so the eye lands on it. */
+	.regras li:target {
+		margin-inline: -0.75rem;
+		padding: 0.5rem 0.75rem;
+		border-inline-start: 3px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--ink-2);
+	}
+
+	/* A real "1" set as a superscript: the ¹ glyph is too small to read or tap. */
+	.benefit-note {
+		position: relative;
+		inset-block-start: -0.45em;
+		display: inline-block;
+		padding: 0.25rem 0.375rem 0.25rem 0.125rem;
+		color: var(--plan-paper);
+		font: 400 0.8125rem/1 var(--font-display);
+		text-decoration: none;
+	}
+
+	.benefit-note:hover {
+		text-decoration: underline;
+	}
+
+	.assinar .form-panel h2 {
+		margin: 0;
+		font: 700 1.25rem/1.3 var(--font-body);
+	}
+
+	.form-sucesso {
+		margin: 0;
+		padding: 0.75rem 1rem;
+		border: 1px solid oklch(0.6 0.12 220);
+		border-radius: 10px;
+		background: oklch(0.96 0.03 220);
+		color: var(--ink);
+		font-size: 0.875rem;
+		line-height: 1.45;
+	}
+
+	.form-sucesso[hidden] {
+		display: none;
+	}
+
+	.voltar a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-block-size: 44px;
+	}
+
+</style>

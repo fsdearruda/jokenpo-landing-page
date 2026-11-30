@@ -7,6 +7,7 @@ import { CONDICOES, IDIOMAS, JOGOS, LOW_STOCK_THRESHOLD, nomeDe, type PaymentRul
 import { MAX_QUANTIDADE_POR_ITEM, pedidosNoSite } from '../lib/pdv';
 import { lojaOffline } from '../lib/pdv/estoque';
 import { carregarVitrine, regrasPagamento } from '../lib/vitrine';
+import { mercadoPagoConfigurado } from '../lib/mp/cliente';
 import PromoBanners from '../components/PromoBanners.astro';
 import ProductCard from '../components/loja/ProductCard.astro';
 import Sacola from '../components/loja/Sacola.astro';
@@ -23,7 +24,7 @@ if (!siteData.shop.enabled) {
 	return Astro.redirect('/', 307);
 }
 
-const { families, disponivel, erro, lojaVistaEm, lojaEstoqueEm, descontoPixBp } = await carregarVitrine();
+const { families, disponivel, erro, lojaVistaEm, lojaEstoqueEm, descontoPixBp, versaoPdv } = await carregarVitrine();
 if (erro) {
 	// Banco fora do ar: 503 sem cache, para a CDN não trocar a última vitrine boa por uma vazia
 	Astro.response.status = 503;
@@ -38,8 +39,8 @@ const pageUrl = `${siteUrl}/loja`;
 const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
 /** PC da loja sem mandar estoque há horas (ou estoque parado): catálogo continua, pedido vai pelo WhatsApp. */
 const lojaPausada = disponivel && lojaOffline({ vistaEm: lojaVistaEm, estoqueEm: lojaEstoqueEm });
-/** Pedido criado no site (a loja confirma o estoque); senão a sacola manda o pedido pelo WhatsApp. */
-const orderApi = pedidosNoSite && disponivel && !lojaPausada;
+/** Online checkout (pay on the site); otherwise the bag sends the order by WhatsApp. */
+const orderApi = pedidosNoSite && disponivel && !lojaPausada && mercadoPagoConfigurado() && (versaoPdv ?? 0) >= 3;
 
 const stockLevel = (stock: number) => (stock <= 0 ? 'out' : stock <= LOW_STOCK_THRESHOLD ? 'low' : 'ok');
 const stockText = { out: 'Esgotado', low: 'Últimas unidades', ok: 'Em estoque' } as const;
@@ -61,7 +62,7 @@ const filtrosCarta = cartas.length
 		].filter((f) => f.valores.length > 1)
 	: [];
 
-/** Banner em pé ou quadrado vai para a coluna da sacola no desktop, sem empurrar os produtos. */
+/** A tall or square banner gets a side column on desktop, without pushing the products down. */
 const hasSideBanner = activeBanners('loja', ['tall', 'square']).length > 0;
 
 /** URL da foto principal de cada variação, para o JSON-LD. */
@@ -140,96 +141,116 @@ const jsonLd = [
 					eager={!hasSideBanner}
 					sizes="(min-width: 1024px) 900px, 100vw"
 				/>
-				<div class="filter-wrap">
-					<div class="filter-toolbar" role="toolbar" aria-label="Filtrar produtos por categoria">
-						<button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">Todos</button>
-						{
-							families.map((family) => (
-								<button
-									type="button"
-									class={`filter-btn tone-${family.tone}`}
-									data-filter={family.slug}
-									aria-pressed="false"
-								>
-									{family.category}
-								</button>
-							))
-						}
-					</div>
-				</div>
 				{
-					filtrosCarta.length > 0 && (
-						<fieldset class="carta-filtros">
-							<legend>Filtrar cartas avulsas</legend>
-							{filtrosCarta.map((f) => (
-								<label class="carta-filtro">
-									<span>{f.rotulo}</span>
-									<select data-carta-filtro={f.campo}>
-										<option value="">Todas</option>
-										{f.valores.map(([valor, nome]) => (
-											<option value={valor}>{nome}</option>
-										))}
-									</select>
-								</label>
-							))}
-						</fieldset>
+					families.length > 0 && (
+						<div class="catalog-tools" data-catalog-tools hidden>
+							<div class="catalog-search">
+								<label for="product-search">Buscar produtos</label>
+								<div class="search-field">
+									<input id="product-search" type="search" data-product-search placeholder="Ex.: Pokémon" maxlength="120" />
+									<button type="button" data-clear-search aria-label="Limpar busca" hidden>
+										<Icon name="lucide:x" size={18} />
+									</button>
+								</div>
+							</div>
+							<div class="filter-toolbar" role="group" aria-label="Filtrar produtos por categoria">
+								<button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">Todos</button>
+								{
+									families.map((family) => (
+										<button
+											type="button"
+											class={`filter-btn tone-${family.tone}`}
+											data-filter={family.slug}
+											aria-pressed="false"
+										>
+											{family.category}
+										</button>
+									))
+								}
+							</div>
+							{
+								filtrosCarta.length > 0 && (
+									<details data-card-filters>
+										<summary>Filtros de cartas avulsas</summary>
+										<fieldset class="carta-filtros" aria-label="Filtrar cartas avulsas">
+											{filtrosCarta.map((f) => (
+												<label class="carta-filtro">
+													<span>{f.rotulo}</span>
+													<select data-carta-filtro={f.campo}>
+														<option value="">Todas</option>
+														{f.valores.map(([valor, nome]) => (
+															<option value={valor}>{nome}</option>
+														))}
+													</select>
+												</label>
+											))}
+										</fieldset>
+									</details>
+								)
+							}
+							<div class="catalog-results">
+								<p id="filter-status" role="status"></p>
+								<button type="button" class="filter-btn" data-clear-filters hidden>Limpar filtros</button>
+							</div>
+						</div>
 					)
 				}
-				<p id="filter-status" class="sr-only" aria-live="polite"></p>
+				<p class="catalog-empty" data-no-results hidden>Nenhum produto encontrado. Tente outro termo ou limpe os filtros.</p>
 
 				{
 					families.length > 0 && (
 						<>
-						<h2 class="sr-only">Produtos</h2>
-						<ul class="product-grid" role="list" aria-label="Produtos">
-							{families.flatMap((family) => {
-								const tone = family.tone;
-								return family.variants.map((variant, index) => {
-									const level = stockLevel(variant.stock);
-									return (
-										<li
-											data-category={family.slug}
-											data-jogo={variant.carta?.jogo}
-											data-colecao={variant.carta?.colecao}
-											data-condicao={variant.carta?.condicao}
-											data-idioma={variant.carta?.idioma}
-										>
-											<ProductCard
-												variant={variant}
-												category={family.category}
-												tone={tone}
-												index={index}
-												payment={payment}
-												level={level}
-												stockText={stockText[level]}
-											/>
-										</li>
+							<h2 class="sr-only">Produtos</h2>
+							<ul class="product-grid" role="list" aria-label="Produtos">
+								{families.flatMap((family) => {
+									const tone = family.tone;
+									return family.variants.map((variant, index) => {
+										const level = stockLevel(variant.stock);
+										return (
+											<li
+												data-category={family.slug}
+												data-jogo={variant.carta?.jogo}
+												data-colecao={variant.carta?.colecao}
+												data-condicao={variant.carta?.condicao}
+												data-idioma={variant.carta?.idioma}
+											>
+												<ProductCard
+													variant={variant}
+													category={family.category}
+													tone={tone}
+													index={index}
+													payment={payment}
+													level={level}
+													stockText={stockText[level]}
+												/>
+											</li>
 									);
 								});
 							})}
-						</ul>
+							</ul>
 						</>
 					)
 				}
 				{
 					families.length === 0 && (
 						<p class="catalog-empty">
-							{shop.emptyCatalog}{' '}
+							{erro ? 'Não foi possível carregar os produtos agora.' : shop.emptyCatalog}{' '}
 							<a data-umami-event="whatsapp" data-umami-event-local="loja-vazia" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">Falar no WhatsApp<span class="sr-only"> (abre em nova aba)</span></a>
 						</p>
 					)
 				}
-				<p class="catalog-note">
+				{!erro && families.length > 0 && <p class="catalog-note">
 					{
 						lojaPausada
 							? 'O sistema da loja está sem conexão agora: o estoque pode ter mudado, e o pedido vai pelo WhatsApp.'
 							: 'Preço e estoque direto do sistema da loja.'
 					}
-				</p>
+				</p>}
 			</div>
 
-			<Sacola orderApi={orderApi} whatsappNumber={whatsappNumber} feeOn={feeOn} cartHint={modeText.cartHint} />
 		</div>
+
+		<Sacola checkout={orderApi} whatsappNumber={whatsappNumber} feeOn={feeOn} cartHint={modeText.cartHint} />
 
 		<button type="button" class="cart-bar" data-role="cart-bar" aria-controls="sacola" aria-expanded="false" hidden>
 			<span class="cart-bar-count">
@@ -252,7 +273,7 @@ const jsonLd = [
 	.shop {
 		max-width: 1320px;
 		margin-inline: auto;
-		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
 	}
 
 	/* Abertura curta: os produtos aparecem logo na primeira tela */
@@ -295,27 +316,23 @@ const jsonLd = [
 	}
 
 	/* Vitrine + sacola */
-	/*
-	* Desktop: título e vitrine à esquerda, sacola à direita. Com banner em pé, ele ocupa o
-	* topo da coluna da sacola e a sacola (fixa ao rolar) vem logo abaixo.
-	*/
+	/* The bag is a drawer on every screen: the catalog takes the full width (a tall banner gets a side column) */
 	.shop-layout {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 22.5rem;
-		grid-template-rows: auto 1fr;
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-areas:
-			'intro cart'
-			'catalog cart';
+			'intro'
+			'catalog';
 		column-gap: clamp(1.5rem, 2.5vw, 2.5rem);
 		align-items: start;
 	}
 
 	.shop-layout.has-side-banner {
-		grid-template-rows: auto auto 1fr;
+		grid-template-columns: minmax(0, 1fr) 22.5rem;
+		grid-template-rows: auto 1fr;
 		grid-template-areas:
 			'intro side'
-			'catalog side'
-			'catalog cart';
+			'catalog side';
 	}
 
 	.shop-intro {
@@ -326,26 +343,88 @@ const jsonLd = [
 		grid-area: catalog;
 	}
 
-	/* Encosta no cabeçalho (altura medida em Header.astro); -1px evita fresta de subpixel */
-	.filter-wrap {
-		position: sticky;
-		top: calc(var(--header-h, 4.5rem) - 1px);
-		z-index: 5;
-		margin: 0 -0.25rem 1.25rem;
-		padding: 0.625rem 0.25rem;
-		background: var(--ink);
+	.catalog-tools {
+		margin-block-end: 1.25rem;
+		padding: clamp(0.875rem, 2vw, 1.25rem);
+		border: 2px solid var(--ink-3);
+		border-radius: var(--radius-card);
+		background: var(--ink-2);
 	}
 
+	.catalog-search {
+		display: grid;
+		gap: 0.375rem;
+		max-inline-size: 30rem;
+		font-weight: 700;
+	}
+
+	.catalog-search input {
+		inline-size: 100%;
+		min-inline-size: 0;
+		min-block-size: 2.75rem;
+		padding-inline: 0.75rem 3rem;
+		border: 2px solid var(--mist-dim);
+		border-radius: 10px;
+		background: var(--ink);
+		color: var(--white);
+		font: inherit;
+		font-weight: 400;
+	}
+
+	.search-field {
+		position: relative;
+	}
+
+	.search-field input::-webkit-search-cancel-button {
+		display: none;
+	}
+
+	.search-field button:not([hidden]) {
+		position: absolute;
+		inset: 0 0 0 auto;
+		display: grid;
+		place-items: center;
+		inline-size: 2.75rem;
+		min-block-size: 2.75rem;
+		padding: 0;
+		border: 0;
+		border-radius: 10px;
+		background: transparent;
+		color: var(--white);
+		cursor: pointer;
+	}
 	.filter-toolbar {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.5rem;
-		overflow-x: auto;
-		scrollbar-width: none;
-		overscroll-behavior-x: contain;
-		padding: 0.25rem 0.25rem 0.375rem;
+		margin-block: 0.875rem 0.375rem;
 	}
 
-	.filter-toolbar::-webkit-scrollbar {
+	.catalog-tools summary {
+		min-block-size: 2.75rem;
+		padding-block: 0.625rem;
+		cursor: pointer;
+	}
+
+	.catalog-results {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
+		margin-block-start: 0.75rem;
+		padding-block-start: 0.75rem;
+		border-block-start: 1px solid var(--ink-3);
+		color: var(--mist);
+		font-size: 0.875rem;
+	}
+
+	.catalog-results p {
+		margin: 0;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.catalog-results button[hidden] {
 		display: none;
 	}
 
@@ -356,12 +435,13 @@ const jsonLd = [
 		gap: 0.5rem;
 		min-block-size: 2.75rem;
 		padding: 0.5rem 1rem;
-		border: 2px solid var(--ink-3);
+		border: 2px solid var(--mist-dim);
 		border-radius: var(--radius-pill);
-		background: var(--ink-2);
+		background: var(--ink);
 		color: var(--mist);
 		font: 700 0.8125rem/1.2 var(--font-body);
-		white-space: nowrap;
+		max-inline-size: 100%;
+		overflow-wrap: anywhere;
 		cursor: pointer;
 		touch-action: manipulation;
 		transition:
@@ -386,7 +466,8 @@ const jsonLd = [
 		border-color: var(--ink);
 		background: var(--white);
 		color: var(--ink);
-		box-shadow: 3px 3px 0 var(--ink-3);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
 	}
 
 	.filter-btn.tone-cyan.is-active {
@@ -404,7 +485,7 @@ const jsonLd = [
 	/* Cards compactos */
 	.product-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
 		gap: 1rem;
 		margin: 0 0 clamp(2rem, 4vw, 2.75rem);
 		padding: 0;
@@ -414,6 +495,21 @@ const jsonLd = [
 
 	.product-grid > li[hidden] {
 		display: none;
+	}
+
+	/* Wider screens get bigger cards: about four across next to nothing, three next to a side banner */
+	@media (min-width: 640px) {
+		.product-grid {
+			grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+			gap: 1.25rem;
+		}
+	}
+
+	@media (min-width: 1024px) {
+		.product-grid {
+			grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+			gap: 1.5rem;
+		}
 	}
 
 	:global(.line-qty) {
@@ -428,8 +524,8 @@ const jsonLd = [
 		display: grid;
 		flex: none;
 		place-items: center;
-		inline-size: 2.5rem;
-		block-size: 2.5rem;
+		inline-size: 2.75rem;
+		block-size: 2.75rem;
 		padding: 0;
 		border: 0;
 		border-radius: 50%;
@@ -548,12 +644,6 @@ const jsonLd = [
 		text-underline-offset: 3px;
 	}
 
-	/* Barra e gaveta no celular/tablet */
-	.cart-bar,
-	.cart-backdrop {
-		display: none;
-	}
-
 	@media (max-width: 1023px) {
 		.shop-layout,
 			.shop-layout.has-side-banner {
@@ -572,7 +662,9 @@ const jsonLd = [
 				margin-inline: auto;
 		}
 
-		.cart-backdrop:not([hidden]) {
+	}
+
+	.cart-backdrop:not([hidden]) {
 				position: fixed;
 				inset: 0;
 				z-index: 29;
@@ -624,12 +716,20 @@ const jsonLd = [
 				font-variant-numeric: tabular-nums;
 		}
 
+		/* From tablet width the bar is centred, with the same clearance on both sides as the chat button needs */
+		@media (min-width: 640px) {
+			.cart-bar:not([hidden]) {
+				left: 5.5rem;
+				right: 5.5rem;
+				margin-inline: auto;
+			}
+		}
+
 		.shop {
 				padding-bottom: 7rem;
 		}
-	}
 
-	@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
+	@media (prefers-reduced-motion: no-preference) {
 		.cart-bar.is-pulse {
 				animation: barPulse 420ms var(--ease-out);
 		}
@@ -645,19 +745,15 @@ const jsonLd = [
 		overflow: hidden;
 	}
 
-	/* Com a gaveta aberta, o botão do chat não cobre o botão de reservar */
-	:global(html.cart-locked #blip-chat-container) {
+	/* With the drawer open, the chat button (before and after the widget loads) does not cover the bag */
+	:global(html.cart-locked #blip-chat-container),
+	:global(html.cart-locked .blip-lancador) {
 		display: none;
 	}
 
 	@media (max-width: 480px) {
 		.product-grid {
-				grid-template-columns: repeat(2, minmax(0, 1fr));
-				gap: 0.75rem;
-		}
-
-		:global(.shop .card-qty .step-btn) {
-				inline-size: 2.25rem;
+			gap: 0.75rem;
 		}
 	}
 
@@ -682,12 +778,6 @@ const jsonLd = [
 		border: 0;
 	}
 
-	.carta-filtros legend {
-		margin-bottom: 0.5rem;
-		font-size: 0.8125rem;
-		font-weight: 700;
-	}
-
 	.carta-filtro {
 		display: grid;
 		gap: 0.25rem;
@@ -702,7 +792,7 @@ const jsonLd = [
 		border-radius: 10px;
 		background: var(--ink-2);
 		color: var(--white);
-		font: 500 0.9375rem/1 var(--font-body);
+		font: 500 1rem/1 var(--font-body);
 	}
 
 	.carta-filtro select:focus-visible {

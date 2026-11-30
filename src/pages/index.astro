@@ -1,7 +1,6 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import Hero from '../components/Hero.astro';
-import Marquee from '../components/Marquee.astro';
 import HowItWorksSection from '../components/HowItWorksSection.astro';
 import GamesSection from '../components/GamesSection.astro';
 import AgendaSection from '../components/AgendaSection.astro';
@@ -14,12 +13,19 @@ import { activeBanners } from '../lib/banners';
 
 export const prerender = true;
 
+const hasTopBanners = activeBanners('topo').length > 0;
 const hasBanners = activeBanners('inicio').length > 0;
 ---
 
 <BaseLayout>
 	<Hero />
-	<Marquee />
+	{
+		hasTopBanners && (
+			<div class="home-top-banner">
+				<PromoBanners placement="topo" layout="stack" sizes="(min-width: 1176px) 1092px, 100vw" />
+			</div>
+		)
+	}
 	{
 		hasBanners && (
 			<div class="home-banners">
@@ -28,15 +34,37 @@ const hasBanners = activeBanners('inicio').length > 0;
 		)
 	}
 	<HowItWorksSection />
-	<GamesSection />
 	<AgendaSection />
+	<GamesSection />
+	<VisitSection />
 	<AboutSection />
 	<ExtrasSection />
 	<FaqSection />
-	<VisitSection />
 </BaseLayout>
 
 <style>
+	.home-top-banner {
+		max-width: calc(1176px + 5.25rem);
+		margin-inline: auto;
+		padding-inline: clamp(1rem, 4vw, 2.625rem);
+	}
+
+	.home-top-banner :global(.promo-banner) {
+		/* Capped by the screen height too, so the banner fits under the hero on short laptop screens */
+		--max-h: min(23rem, 40svh);
+		margin-inline: auto;
+	}
+
+	.home-top-banner :global(.promo-banner.has-editorial) {
+		inline-size: 100%;
+	}
+
+	@media (max-width: 720px) {
+		.home-top-banner :global(.promo-banner) {
+			--max-h: min(72svh, 28rem);
+		}
+	}
+
 	.home-banners {
 		max-width: 1176px;
 		margin-inline: auto;
