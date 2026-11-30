@@ -507,6 +507,7 @@ collections:
                 min: 1
                 default: [loja]
                 options:
+                  - { label: "Topo da página inicial (carrossel)", value: topo }
                   - { label: "Loja (/loja)", value: loja }
                   - { label: "Página inicial", value: inicio }
               - label: Começa em
@@ -549,16 +550,56 @@ collections:
                 name: slides
                 widget: list
                 min: 1
-                summary: "{{fields.alt}}"
-                hint: "Arraste as fotos para mudar a ordem do carrossel. O formato do banner segue a 1ª foto: em pé (ex.: 1080×1350 do feed) ou quadrada fica na lateral da loja e ao lado do texto na página inicial; larga (ex.: 1920×600) vira faixa na largura toda. Use o mesmo tamanho em todas as fotos do banner."
+                summary: "{{fields.title}} · {{fields.alt}}"
+                hint: "Arraste os slides para mudar a ordem do carrossel. Para o topo da página inicial: desktop 1920×640 px (3:1) e celular 1080×1080 px (1:1) ou 1080×1350 px (4:5). Se a foto ficar vazia, o site exibe o cartão visual da Jokenpo com título, descrição e botão."
                 fields:
-                  - label: Foto
+                  - label: Foto (Desktop / padrão)
                     name: src
                     widget: image
+                    required: false
                     media_folder: /src/assets/banners
                     public_folder: /src/assets/banners
                     choose_url: false
+                  - label: Foto para celular (opcional)
+                    name: mobileSrc
+                    widget: image
+                    required: false
+                    media_folder: /src/assets/banners
+                    public_folder: /src/assets/banners
+                    choose_url: false
+                    hint: "Opcional. Recomendado 1080×1080 px (1:1) ou 1080×1350 px (4:5) para o carrossel do topo."
                   - label: Texto da Foto (acessibilidade)
                     name: alt
                     widget: string
                     hint: "Escreva o que a arte diz. Ex.: 10% off em todos os produtos de 26/11 até 28/11."
+                  - label: Link deste slide (opcional)
+                    name: link
+                    widget: string
+                    required: false
+                    hint: "Sobrescreve o link geral do banner. Ex.: /loja, /#agenda ou /membros."
+                  - label: Selo superior (sem foto)
+                    name: eyebrow
+                    widget: string
+                    required: false
+                    hint: "Ex.: Loja online, Eventos na loja, Seja membro."
+                  - label: Título do slide (sem foto)
+                    name: title
+                    widget: string
+                    required: false
+                    hint: "Aparece no cartão visual enquanto não houver arte pronta."
+                  - label: Descrição curta (sem foto)
+                    name: description
+                    widget: string
+                    required: false
+                  - label: Texto do botão (sem foto)
+                    name: cta
+                    widget: string
+                    required: false
+                  - label: Cor de destaque (sem foto)
+                    name: tone
+                    widget: select
+                    required: false
+                    options:
+                      - { label: "Amarelo", value: yellow }
+                      - { label: "Ciano", value: cyan }
+                      - { label: "Rosa", value: pink }

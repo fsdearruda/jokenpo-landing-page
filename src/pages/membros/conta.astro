@@ -1,7 +1,15 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { membroDaSessao, pedidosDaSessao, planosDoSite, type Membro, type PedidoDoMembro } from '../../lib/assinaturas';
+import { customerFromSession, type CustomerSessionInfo } from '../../lib/customer-account';
 import { podePagarPix } from '../../lib/membros';
+import {
+	listCustomerReservations,
+	reservationOptions,
+	type BoardgameOption,
+	type CustomerReservation,
+	type TableOption,
+} from '../../lib/reservations';
 import { sessaoDaRequisicao } from '../../lib/sessao-http';
 import type { PlanoFoto } from '../../lib/pdv/sync';
 
@@ -11,16 +19,28 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
 
 let sessao = null;
 let membro: Membro | null = null;
+let customer: CustomerSessionInfo | null = null;
 let plano: PlanoFoto | undefined;
 let pedidos: PedidoDoMembro[] = [];
+let reservations: CustomerReservation[] = [];
+let reservationOpts: { tables: TableOption[]; boardgames: BoardgameOption[]; reservationsEnabled: boolean } = {
+	tables: [],
+	boardgames: [],
+	reservationsEnabled: false,
+};
 let falhou = false;
 try {
 	sessao = await sessaoDaRequisicao(Astro.cookies);
 	if (sessao) {
-		membro = await membroDaSessao(sessao);
+		[membro, customer, reservationOpts, reservations, pedidos] = await Promise.all([
+			membroDaSessao(sessao),
+			customerFromSession(sessao),
+			reservationOptions(),
+			listCustomerReservations(sessao),
+			pedidosDaSessao(sessao),
+		]);
 		if (membro) {
 			plano = (await planosDoSite()).planos.find((p) => p.nivel === membro!.nivel);
-			pedidos = await pedidosDaSessao(sessao);
 		}
 	}
 } catch {
@@ -29,10 +49,31 @@ try {
 }
 if (!sessao && !falhou) return Astro.redirect('/membros/entrar', 303);
 
+const hasAccount = Boolean(membro || customer);
+const firstName = (membro?.nome ?? customer?.firstName ?? '').split(' ')[0];
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
 const data = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
 const dataHora = (iso: string) =>
 	new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Fortaleza', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const horaLocal = (iso: string) =>
+	new Date(iso).toLocaleTimeString('pt-BR', { timeZone: 'America/Fortaleza', hour: '2-digit', minute: '2-digit' });
+const todayFortaleza = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+const maxDateFortaleza = new Date(Date.parse(`${todayFortaleza}T00:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10);
+const timeSlots = ['14:00', '14:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
+const gameStatusLabel: Record<BoardgameOption['status'], string> = {
+	DISPONIVEL: 'Disponível',
+	EM_USO: 'Em uso agora',
+	RESERVADO: 'Reservado',
+	MANUTENCAO: 'Em manutenção',
+};
+const reservationStatusLabel: Record<CustomerReservation['status'], string> = {
+	PENDENTE: 'Aguardando confirmação',
+	CONFIRMADA: 'Confirmada',
+	EM_USO: 'Em uso',
+	CONCLUIDA: 'Concluída',
+	CANCELADA: 'Cancelada',
+	RECUSADA: 'Recusada',
+};
 const emDia = !!membro?.pagoAte && new Date(membro.pagoAte) > new Date();
 const pixLiberado = membro?.forma === 'PIX' && membro.status !== 'CANCELADA' && podePagarPix(membro.pagoAte ? new Date(membro.pagoAte) : null);
 const situacao = !membro
@@ -58,13 +99,13 @@ const saldo = membro?.saldo ?? null;
 const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0);
 ---
 
-<BaseLayout title="Minha assinatura | Jokenpo" description="Acompanhe, pague ou cancele sua assinatura mensal da Jokenpo." path="/membros/conta" robots="noindex, nofollow">
-	<div class="conta" data-conta={membro ? 'true' : undefined}>
+<BaseLayout title="Minha conta | Jokenpo" description="Acompanhe sua assinatura, seus pedidos e reserve mesas e boardgames na Jokenpo." path="/membros/conta" robots="noindex, nofollow">
+	<div class="conta" data-conta={hasAccount ? 'true' : undefined}>
 		{
-			!membro ? (
+			!hasAccount ? (
 				<div class="form-panel vazio">
-					<h1>{falhou ? 'Algo deu errado. Tente novamente.' : 'Nenhuma assinatura encontrada'}</h1>
-					{!falhou && <p>Conheça os planos disponíveis na loja.</p>}
+					<h1>{falhou ? 'Algo deu errado. Tente novamente.' : 'Nenhuma conta encontrada'}</h1>
+					{!falhou && <p>Conheça os planos disponíveis ou faça seu cadastro na loja.</p>}
 					<a class="button button-yellow" href="/membros">Ver planos</a>
 					{!falhou && (
 						<form method="post" action="/api/membros/sair">
@@ -75,74 +116,192 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 			) : (
 				<>
 					<header class="topo">
-						<h1>Olá, {membro.nome.split(' ')[0]}!</h1>
+						<h1>Olá, {firstName}!</h1>
 						<form method="post" action="/api/membros/sair">
 							<button type="submit" class="link-botao">Sair</button>
 						</form>
 					</header>
 
-					<section class="form-panel" aria-labelledby="plano-titulo">
-						<h2 id="plano-titulo">Seu plano</h2>
-						<dl class="linhas">
-							<div>
-								<dt>Plano</dt>
-								<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)} por mês` : `Nível ${membro.nivel}`}</dd>
-							</div>
-							<div>
-								<dt>Pagamento</dt>
-								<dd>{membro.forma === 'CARTAO' ? 'Cartão (renovação automática)' : 'Pix mensal'}</dd>
-							</div>
-							<div>
-								<dt>Situação</dt>
-								<dd data-role="situacao">{situacao}</dd>
-							</div>
-						</dl>
-
-						{membro.mpLink && <a class="button button-yellow" href={membro.mpLink}>Concluir cartão</a>}
-
-						{pixLiberado && (
-							<div class="pix-bloco">
-								<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : 'Renovar próximo mês'}</h3>
-								<button type="button" class="button button-yellow form-submit" data-role="gerar">
-									Gerar Pix{plano ? ` (${brl(plano.precoCentavos)})` : ''}
-								</button>
-								<div class="pix-code" data-role="codigo" hidden>
-									<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
-									<div class="form-field">
-										<label for="pix-copia">Código Pix copia e cola</label>
-										<textarea class="form-input" id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
+					{membro ? (
+						<>
+							<section class="form-panel" aria-labelledby="plano-titulo">
+								<h2 id="plano-titulo">Seu plano</h2>
+								<dl class="linhas">
+									<div>
+										<dt>Plano</dt>
+										<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)} por mês` : `Nível ${membro.nivel}`}</dd>
 									</div>
-									<button type="button" class="button button-yellow form-submit" data-role="copiar">Copiar código</button>
-									<p class="form-help" data-role="copiado" role="status" aria-live="polite"></p>
-								</div>
-								<p class="form-help" data-role="status" role="status" aria-live="polite"></p>
-							</div>
-						)}
-						{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
-							<p class="form-help">O próximo Pix fica disponível 5 dias antes do vencimento.</p>
-						)}
-					</section>
+									<div>
+										<dt>Pagamento</dt>
+										<dd>{membro.forma === 'CARTAO' ? 'Cartão (renovação automática)' : 'Pix mensal'}</dd>
+									</div>
+									<div>
+										<dt>Situação</dt>
+										<dd data-role="situacao">{situacao}</dd>
+									</div>
+								</dl>
 
-					{membro.status !== 'PENDENTE' && (
-						<section class="form-panel" aria-labelledby="saldo-titulo">
-							<h2 id="saldo-titulo">Saldo do mês</h2>
-							{saldo ? (
-								<>
-									<ul class="saldos" role="list">
+								{membro.mpLink && <a class="button button-yellow" href={membro.mpLink}>Concluir cartão</a>}
+
+								{pixLiberado && (
+									<div class="pix-bloco">
+										<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : 'Renovar próximo mês'}</h3>
+										<button type="button" class="button button-yellow form-submit" data-role="gerar">
+											Gerar Pix{plano ? ` (${brl(plano.precoCentavos)})` : ''}
+										</button>
+										<div class="pix-code" data-role="codigo" hidden>
+											<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
+											<div class="form-field">
+												<label for="pix-copia">Código Pix copia e cola</label>
+												<textarea class="form-input" id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
+											</div>
+											<button type="button" class="button button-yellow form-submit" data-role="copiar">Copiar código</button>
+											<p class="form-help" data-role="copiado" role="status" aria-live="polite"></p>
+										</div>
+										<p class="form-help" data-role="status" role="status" aria-live="polite"></p>
+									</div>
+								)}
+								{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
+									<p class="form-help">O próximo Pix fica disponível 5 dias antes do vencimento.</p>
+								)}
+							</section>
+
+							{membro.status !== 'PENDENTE' && (
+								<section class="form-panel" aria-labelledby="saldo-titulo">
+									<h2 id="saldo-titulo">Saldo do mês</h2>
+									{saldo ? (
+										<>
+											<ul class="saldos" role="list">
+												<li>
+													<span>{saldo.inscricoesRestantes} de {saldo.inscricoesTotal} inscrições</span>
+													<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.inscricoesRestantes, saldo.inscricoesTotal)}%`} /></span>
+												</li>
+												<li>
+													<span>{brl(saldo.consumacaoRestanteCentavos)} de {brl(saldo.consumacaoTotalCentavos)} em consumação</span>
+													<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.consumacaoRestanteCentavos, saldo.consumacaoTotalCentavos)}%`} /></span>
+												</li>
+												{plano && plano.weeklyBoardgameHours && plano.weeklyBoardgameHours > 0 && (
+													<li>
+														<span>
+															{plano.weeklyBoardgameHours}h/semana de boardgame
+															{plano.boardgameGuests && plano.boardgameGuests > 0
+																? ` + ${plano.boardgameGuests} ${plano.boardgameGuests === 1 ? 'pessoa adicional' : 'pessoas adicionais'}`
+																: ''}
+														</span>
+													</li>
+												)}
+												{plano && plano.descontoBp > 0 && <li><span>{(plano.descontoBp / 100).toLocaleString('pt-BR')}% de desconto em compras</span></li>}
+											</ul>
+											<p class="form-help">Período de {data(saldo.cicloInicio)} a {data(saldo.cicloFim)}. Atualizado em {dataHora(saldo.atualizadoEm)}</p>
+										</>
+									) : (
+										<p>Seu saldo é consultado no balcão da loja.</p>
+									)}
+								</section>
+							)}
+						</>
+					) : (
+						<section class="form-panel" aria-labelledby="plano-titulo">
+							<h2 id="plano-titulo">Assinatura</h2>
+							<p>Você ainda não tem um plano mensal ativo. Conheça os planos JokenPlay, JokenPlus e JokenPro para ter torneios, horas de boardgame e consumação na loja.</p>
+							<a class="button button-yellow" href="/membros">Conhecer planos</a>
+						</section>
+					)}
+
+					{!sessao?.membroId && (
+						<section class="form-panel" id="reservar" aria-labelledby="reservas-titulo">
+							<h2 id="reservas-titulo">Reservar mesa e jogo</h2>
+							{reservations.length > 0 && (
+								<ul class="pedidos" role="list" aria-label="Suas reservas">
+									{reservations.map((r) => (
 										<li>
-											<span>{saldo.inscricoesRestantes} de {saldo.inscricoesTotal} inscrições</span>
-											<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.inscricoesRestantes, saldo.inscricoesTotal)}%`} /></span>
+											<div>
+												<b>
+													{data(r.startsAt)} · {horaLocal(r.startsAt)}–{horaLocal(r.endsAt)} ({r.people} {r.people === 1 ? 'pessoa' : 'pessoas'})
+												</b>
+												<span>
+													{r.tableName ?? 'Qualquer mesa'}
+													{r.boardgameName ? ` · ${r.boardgameName}` : ''}
+												</span>
+												<span>
+													{reservationStatusLabel[r.status]}
+													{r.reason ? ` (${r.reason})` : ''}
+												</span>
+											</div>
+											{(r.status === 'PENDENTE' || r.status === 'CONFIRMADA') && (
+												<button type="button" class="link-botao" data-role="cancelar-reserva" data-id={r.id}>
+													Cancelar reserva
+												</button>
+											)}
 										</li>
-										<li>
-											<span>{brl(saldo.consumacaoRestanteCentavos)} de {brl(saldo.consumacaoTotalCentavos)} em consumação</span>
-											<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.consumacaoRestanteCentavos, saldo.consumacaoTotalCentavos)}%`} /></span>
-										</li>
-										{plano && plano.descontoBp > 0 && <li><span>{(plano.descontoBp / 100).toLocaleString('pt-BR')}% de desconto em compras</span></li>}
-									</ul>
-									<p class="form-help">Período de {data(saldo.cicloInicio)} a {data(saldo.cicloFim)}. Atualizado em {dataHora(saldo.atualizadoEm)}</p>
-								</>
+									))}
+								</ul>
+							)}
+							<p class="form-help" data-role="reserva-lista-status" role="status" aria-live="polite"></p>
+
+							{reservationOpts.reservationsEnabled ? (
+								<form class="form-grid reserva-form" data-role="reserva-form" novalidate>
+									<p class="form-alert" data-role="reserva-erro" role="alert" tabindex="-1" hidden />
+									<p class="form-help" data-role="reserva-status" role="status" aria-live="polite"></p>
+									<div class="reserva-linha">
+										<div class="form-field">
+											<label for="r-mesa">Mesa (opcional)</label>
+											<select class="form-input" id="r-mesa" name="tableId">
+												<option value="">Qualquer mesa disponível</option>
+												{reservationOpts.tables.map((t) => (
+													<option value={t.id}>{t.name} ({t.capacity} lugares)</option>
+												))}
+											</select>
+										</div>
+										<div class="form-field">
+											<label for="r-jogo">Jogo de tabuleiro (opcional)</label>
+											<select class="form-input" id="r-jogo" name="boardgameId">
+												<option value="">Nenhum / escolher na loja</option>
+												{reservationOpts.boardgames.map((g) => (
+													<option value={g.id} disabled={g.status === 'MANUTENCAO'}>
+														{g.name} ({gameStatusLabel[g.status]})
+													</option>
+												))}
+											</select>
+										</div>
+									</div>
+									<div class="reserva-linha">
+										<div class="form-field">
+											<label for="r-data">Data</label>
+											<input class="form-input" id="r-data" name="date" type="date" min={todayFortaleza} max={maxDateFortaleza} value={todayFortaleza} required />
+										</div>
+										<div class="form-field">
+											<label for="r-hora">Horário de início</label>
+											<select class="form-input" id="r-hora" name="startTime" required>
+												{timeSlots.map((slot) => (
+													<option value={slot} selected={slot === '18:00'}>{slot}</option>
+												))}
+											</select>
+										</div>
+										<div class="form-field">
+											<label for="r-duracao">Duração</label>
+											<select class="form-input" id="r-duracao" name="durationHours" required>
+												<option value="1">1 hora</option>
+												<option value="2" selected>2 horas</option>
+												<option value="3">3 horas</option>
+												<option value="4">4 horas</option>
+											</select>
+										</div>
+										<div class="form-field">
+											<label for="r-pessoas">Pessoas</label>
+											<input class="form-input" id="r-pessoas" name="people" type="number" min="1" max="12" value="2" inputmode="numeric" required />
+										</div>
+									</div>
+									<div class="form-field">
+										<label for="r-obs">Observação (opcional)</label>
+										<input class="form-input" id="r-obs" name="notes" type="text" maxlength="200" placeholder="Ex.: precisamos de explicação das regras" />
+									</div>
+									<button type="submit" class="button button-yellow form-submit" data-role="reservar-enviar">
+										Solicitar reserva
+									</button>
+								</form>
 							) : (
-								<p>Seu saldo é consultado no balcão da loja.</p>
+								<p class="form-help">As reservas pelo site ficam disponíveis assim que o sistema da loja sincronizar.</p>
 							)}
 						</section>
 					)}
@@ -169,7 +328,7 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 						</section>
 					)}
 
-					{membro.status !== 'CANCELADA' && (
+					{membro && membro.status !== 'CANCELADA' && (
 						<details class="form-panel cancelar">
 							<summary>Cancelar assinatura</summary>
 							<p>
@@ -364,6 +523,16 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 
 	.topo .link-botao {
 		color: var(--mist);
+	}
+
+	.reserva-form {
+		inline-size: 100%;
+	}
+
+	.reserva-linha {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+		gap: 0.75rem;
 	}
 
 	.button:disabled {

@@ -23,19 +23,24 @@ try {
 const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: c % 100 ? 2 : 0 }).format(c / 100);
 const cores = ['yellow', 'cyan', 'pink'] as const;
-const maiorNivel = Math.max(0, ...planos.map((p) => p.nivel));
+const featuredLevel = planos.length >= 3 ? planos[1].nivel : Math.max(0, ...planos.map((p) => p.nivel));
+const guestLabel = (count: number) => (count === 1 ? '1 pessoa adicional' : `${count} pessoas adicionais`);
 const whatsappTexto = encodeURIComponent('Oi, Jokenpo! Quero saber da assinatura.');
 const regras = [
 	{
 		lead: 'Inscrições em torneios:',
 		text: 'Use nos torneios semanais de Pokémon, Yu-Gi-Oh! ou One Piece. No balcão, informe seu nome ou CPF. Cada inscrição conta integralmente para a premiação.',
 	},
+	{
+		lead: 'Horas de boardgame:',
+		text: 'Válidas toda semana para jogar na loja com os acompanhantes incluídos no plano. Horas não usadas na semana não acumulam para a semana seguinte.',
+	},
 	{ lead: 'Consumação na loja:', text: 'Válida para lanches, bebidas e produtos da loja. Não pode ser usada para pagar a mensalidade.' },
 	{
 		lead: 'Validade de 1 mês:',
 		text: 'Cada pagamento vale por 1 mês a partir da data em que foi pago. Inscrições e consumação não usadas vencem ao final do mês.',
 	},
-	{ lead: 'Desconto não acumulativo:', text: 'O desconto de 5% do plano superior não soma com promoções nem com o desconto do Pix; vale sempre o maior desconto.' },
+	{ lead: 'Desconto não acumulativo:', text: 'O desconto de 5% do JokenPro não soma com promoções nem com o desconto do Pix; vale sempre o maior desconto.' },
 	{ lead: 'Cancele quando quiser:', text: 'Na página minha assinatura, após entrar; o mês pago segue válido e compras pelo site têm reembolso em até 7 dias.' },
 	{ lead: 'Assinatura no balcão:', text: 'Você também pode assinar e renovar diretamente na loja com cartão, Pix ou dinheiro.' },
 ];
@@ -49,7 +54,7 @@ const jsonLd = planos.length
 				itemListElement: planos.map((p) => ({
 					'@type': 'Offer',
 					name: p.nome,
-					description: `${p.inscricoes} inscrições em torneios semanais e ${brl(p.consumacaoCentavos)} de consumação por mês${p.descontoBp ? `, ${p.descontoBp / 100}% de desconto nas compras` : ''}.`,
+					description: `${p.inscricoes} inscrições em torneios semanais, ${brl(p.consumacaoCentavos)} de consumação por mês${p.weeklyBoardgameHours ? `, ${p.weeklyBoardgameHours}h de boardgame por semana${p.boardgameGuests ? ` com ${guestLabel(p.boardgameGuests)}` : ''}` : ''}${p.descontoBp ? ` e ${p.descontoBp / 100}% de desconto nas compras` : ''}.`,
 					price: (p.precoCentavos / 100).toFixed(2),
 					priceCurrency: 'BRL',
 					seller: { '@id': `${SITE_URL}/#store` },
@@ -60,16 +65,16 @@ const jsonLd = planos.length
 ---
 
 <BaseLayout
-	title="Assinatura Jokenpo | Planos mensais"
-	description="Assine um plano mensal da Jokenpo e ganhe inscrições em torneios semanais e consumação na loja."
+	title="Assinatura Jokenpo | JokenPlay, JokenPlus e JokenPro"
+	description="Tenha mais vantagens na Jokenpo: torneios semanais, horas de boardgame toda semana e parte da mensalidade de volta em consumação na loja."
 	path="/membros"
 	jsonLd={jsonLd}
 >
 	<div class="membros" data-membros>
 		<header class="membros-intro">
 			<p class="eyebrow">Assinatura mensal</p>
-			<h1>Jogue mais, <span>pague menos na Jokenpo</span></h1>
-			<p class="membros-lead">Escolha seu plano mensal para garantir inscrições em torneios semanais e consumação na loja.</p>
+			<h1>Tenha mais vantagens <span>na Jokenpo</span></h1>
+			<p class="membros-lead">Parte da mensalidade volta em consumação na loja — além de torneios semanais e boardgames toda semana.</p>
 			<p class="membros-entrar">Já é membro? <a href="/membros/entrar">Entrar</a></p>
 		</header>
 
@@ -84,39 +89,52 @@ const jsonLd = planos.length
 				</p>
 			) : (
 				<ol class="planos" role="list" aria-label="Planos">
-					{planos.map((p, i) => (
-						<li class:list={['plano', cores[i % cores.length], { destaque: p.nivel === maiorNivel && planos.length > 1 }]}>
-							{p.nivel === maiorNivel && planos.length > 1 && <span class="plano-selo">Mais completo</span>}
-							<h2 class="plano-nome">{p.nome}</h2>
-							<p class="plano-preco">
-								<strong>{brl(p.precoCentavos)}</strong>
-								<span>/mês</span>
-							</p>
-							<ul class="plano-itens" role="list">
-								<li>
-									<b>{p.inscricoes}</b> inscrições em torneios semanais
-								</li>
-								<li>
-									<b>{brl(p.consumacaoCentavos)}</b> de consumação na loja
-								</li>
-								{p.descontoBp > 0 && (
-									<li>
-										<b>{(p.descontoBp / 100).toLocaleString('pt-BR')}%</b> de desconto em compras
-									</li>
-								)}
-							</ul>
-							{p.inscricoes > 0 && p.precoCentavos > p.consumacaoCentavos && (
-								<p class="plano-conta">
-									Sai a {brl(Math.round((p.precoCentavos - p.consumacaoCentavos) / p.inscricoes))} por inscrição descontando a consumação
+					{planos.map((p, i) => {
+						const isFeatured = p.nivel === featuredLevel && planos.length > 1;
+						const effectiveCents = Math.max(0, p.precoCentavos - p.consumacaoCentavos);
+						return (
+							<li class:list={['plano', cores[i % cores.length], { destaque: isFeatured }]}>
+								{isFeatured && <span class="plano-selo">Mais escolhido</span>}
+								<h2 class="plano-nome">{p.nome}</h2>
+								<p class="plano-preco">
+									<strong>{brl(p.precoCentavos)}</strong>
+									<span>/mês</span>
 								</p>
-							)}
-							{assinaturaOnline && (
-								<a class="button button-yellow plano-cta" href="#assinar" data-plano={p.nivel} aria-label={`Escolher plano: ${p.nome}`}>
-									Escolher plano
-								</a>
-							)}
-						</li>
-					))}
+								{p.consumacaoCentavos > 0 && p.precoCentavos > p.consumacaoCentavos && (
+									<div class="plano-retorno">
+										<p class="plano-retorno-credito">Volta {brl(p.consumacaoCentavos)} em consumação</p>
+										<p class="plano-retorno-liquido">Na prática, {brl(effectiveCents)} pelos jogos e torneios</p>
+									</div>
+								)}
+								<ul class="plano-itens" role="list">
+									<li>
+										<b>{p.inscricoes}</b> inscrições em torneios semanais/mês
+									</li>
+									{p.weeklyBoardgameHours && p.weeklyBoardgameHours > 0 && (
+										<li>
+											<b>{p.weeklyBoardgameHours}h/semana</b> de boardgame
+											{p.boardgameGuests && p.boardgameGuests > 0 ? (
+												<> + <b>{guestLabel(p.boardgameGuests)}</b></>
+											) : null}
+										</li>
+									)}
+									<li>
+										<b>{brl(p.consumacaoCentavos)}</b> de consumação na loja todo mês
+									</li>
+									{p.descontoBp > 0 && (
+										<li>
+											<b>{(p.descontoBp / 100).toLocaleString('pt-BR')}%</b> de desconto em compras
+										</li>
+									)}
+								</ul>
+								{assinaturaOnline && (
+									<a class="button button-yellow plano-cta" href="#assinar" data-plano={p.nivel} aria-label={`Escolher plano: ${p.nome}`}>
+										Escolher {p.nome}
+									</a>
+								)}
+							</li>
+						);
+					})}
 				</ol>
 			)
 		}
@@ -256,11 +274,30 @@ const jsonLd = planos.length
 		text-wrap: pretty;
 	}
 
-	.plano-conta {
-		margin: 0.75rem 0 0;
+	.plano-retorno {
+		display: grid;
+		gap: 0.15rem;
+		padding: 0.65rem 0.85rem;
+		border: 2px solid var(--ink);
+		border-radius: 12px;
+		background: var(--white);
+		color: var(--ink);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.plano-retorno-credito {
+		margin: 0;
 		font-size: 0.875rem;
+		font-weight: 700;
+		line-height: 1.3;
+	}
+
+	.plano-retorno-liquido {
+		margin: 0;
+		color: var(--ink-muted);
+		font-size: 0.8125rem;
 		font-weight: 600;
-		line-height: 1.4;
+		line-height: 1.35;
 	}
 
 	.membros-vazio {

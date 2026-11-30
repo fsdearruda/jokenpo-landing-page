@@ -70,6 +70,53 @@
   },
   "banners": [
     {
+      "title": "Destaques da Jokenpo",
+      "active": true,
+      "placement": [
+        "topo"
+      ],
+      "startDate": "",
+      "endDate": "",
+      "link": "",
+      "cta": "",
+      "interval": 6,
+      "slides": [
+        {
+          "src": "",
+          "mobileSrc": "",
+          "eyebrow": "Loja online",
+          "title": "Promoções e novidades da semana",
+          "description": "Cartas avulsas, boosters, shields e acessórios com estoque em tempo real e desconto no Pix.",
+          "cta": "Ver loja",
+          "link": "/loja",
+          "tone": "cyan",
+          "alt": "Loja online Jokenpo: promoções e novidades com estoque em tempo real e desconto no Pix."
+        },
+        {
+          "src": "",
+          "mobileSrc": "",
+          "eyebrow": "Eventos na loja",
+          "title": "Torneios semanais e noites de boardgame",
+          "description": "Pokémon, Magic Commander, Yu-Gi-Oh!, One Piece e Dia do Boardgame toda semana na loja.",
+          "cta": "Ver agenda",
+          "link": "/#agenda",
+          "tone": "pink",
+          "alt": "Eventos na Jokenpo: torneios semanais de TCG e Dia do Boardgame."
+        },
+        {
+          "src": "",
+          "mobileSrc": "",
+          "eyebrow": "Seja membro",
+          "title": "JokenPlay, JokenPlus e JokenPro",
+          "description": "Torneios semanais, horas de boardgame com acompanhantes e parte da mensalidade de volta em consumação.",
+          "cta": "Conhecer planos",
+          "link": "/membros",
+          "tone": "yellow",
+          "alt": "Seja membro Jokenpo: planos JokenPlay, JokenPlus e JokenPro com torneios, boardgames e consumação."
+        }
+      ]
+    },
+    {
       "slides": [
         {
           "src": "/src/assets/banners/black-friday-10-off.jpg",

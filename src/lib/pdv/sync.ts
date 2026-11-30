@@ -8,7 +8,7 @@
  * com `pnpm sync:contract`), e o CI do site falha se a cópia for diferente. Por isso
  * ele só importa `node:crypto`. Exemplos de mensagens em contract-fixtures/.
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 /** Prazo para o cliente pagar depois que a loja confirma o estoque. */
 export const PRAZO_PAGAMENTO_HORAS = 48;
@@ -23,10 +23,14 @@ export const MAX_QUANTIDADE_POR_ITEM = 10;
 export const MAX_ITENS_POR_PEDIDO = 20;
 
 /**
- * Versão do contrato. Vai em toda chamada do PDV (`x-pdv-versao`) e volta do site (`x-site-versao`): cada lado
- * sabe o que o outro está rodando (o PC da loja atualiza à mão, o site a cada deploy). Suba quando mudar o protocolo.
+ * Contract version sent on every PDV request (`x-pdv-versao`) and echoed by the website (`x-site-versao`).
+ * Bump whenever the protocol adds new capabilities required by either side.
  */
-export const VERSAO_CONTRATO = 3;
+export const VERSAO_CONTRATO = 4;
+
+/** SHA-256 hex digest of an 11-digit CPF for privacy-safe customer matching between PDV and website. */
+export const hashCpf = (cpf: string): string =>
+  createHash("sha256").update(cpf.replace(/\D/g, "")).digest("hex");
 
 // ─── Tipos do protocolo ─────────────────────────────────
 
@@ -99,8 +103,57 @@ export interface EventoAssinaturaCancelada {
   payload: { motivo: string | null };
 }
 
+/** Site-originated event adding and verifying an email on an existing PDV customer record. */
+export interface CustomerEmailAddedEvent {
+  id: number;
+  tipo: "CLIENTE_EMAIL_ADICIONADO";
+  criadoEm: string;
+  payload: { customerId: string; email: string };
+}
+
+/** Site-originated full customer signup when the CPF did not exist in the PDV yet. */
+export interface CustomerSignedUpEvent {
+  id: number;
+  tipo: "CLIENTE_CADASTRADO";
+  criadoEm: string;
+  payload: { name: string; cpf: string; email: string; phone: string };
+}
+
+/** Site-originated table and/or boardgame reservation request. */
+export interface ReservationCreatedEvent {
+  id: number;
+  tipo: "RESERVA_CRIADA";
+  criadoEm: string;
+  payload: {
+    reservationId: string;
+    customerEmail: string;
+    tableId: string | null;
+    boardgameId: string | null;
+    startsAt: string;
+    endsAt: string;
+    people: number;
+    notes: string | null;
+  };
+}
+
+/** Site-originated reservation cancellation by the customer. */
+export interface ReservationCancelledEvent {
+  id: number;
+  tipo: "RESERVA_CANCELADA";
+  criadoEm: string;
+  payload: { reservationId: string; reason: string | null };
+}
+
 export type MetodoOnline = "PIX" | "CREDITO" | "DEBITO";
-export type EventoSite = EventoPedidoCriado | EventoPagamentoPedido | EventoAssinaturaPaga | EventoAssinaturaCancelada;
+export type EventoSite =
+  | EventoPedidoCriado
+  | EventoPagamentoPedido
+  | EventoAssinaturaPaga
+  | EventoAssinaturaCancelada
+  | CustomerEmailAddedEvent
+  | CustomerSignedUpEvent
+  | ReservationCreatedEvent
+  | ReservationCancelledEvent;
 
 export type ResultadoEvento =
   // pedido ausente = evento de assinatura (não mexe em pedido)
@@ -214,6 +267,67 @@ export interface EnvioEstoque {
    * so the site clears what it showed. Absent (older PDV) = the site keeps what it had.
    */
   saldosAssinaturas?: SaldoAssinatura[];
+  /** Boardgame catalog and live availability status from the PDV. Absent (older PDV) = keep website fallback. */
+  boardgames?: BoardgameSnapshot[];
+  /** Active physical tables available for reservation. Absent (older PDV) = keep what the website had. */
+  tables?: TableSnapshot[];
+  /** Privacy-safe PDV customer directory (hashed CPF + optional masked phone hint) for site login. */
+  customers?: CustomerSnapshot[];
+  /** Recent and upcoming customer reservations synchronized from the PDV. */
+  reservations?: ReservationSnapshot[];
+}
+
+export type BoardgameStatusSite = "DISPONIVEL" | "EM_USO" | "RESERVADO" | "MANUTENCAO";
+export const BOARDGAME_STATUSES: readonly BoardgameStatusSite[] = ["DISPONIVEL", "EM_USO", "RESERVADO", "MANUTENCAO"];
+
+export type BoardgameCategorySite = "leves" | "medios" | "grandes";
+export const BOARDGAME_CATEGORIES: readonly BoardgameCategorySite[] = ["leves", "medios", "grandes"];
+
+export type ReservationStatusSite = "PENDENTE" | "CONFIRMADA" | "EM_USO" | "CONCLUIDA" | "CANCELADA" | "RECUSADA";
+export const RESERVATION_STATUSES: readonly ReservationStatusSite[] = ["PENDENTE", "CONFIRMADA", "EM_USO", "CONCLUIDA", "CANCELADA", "RECUSADA"];
+
+export interface BoardgameSnapshot {
+  id: string;
+  slug: string;
+  name: string;
+  category: BoardgameCategorySite;
+  players: string;
+  tag: string;
+  publisher: string;
+  imageUrl: string | null;
+  status: BoardgameStatusSite;
+  visibleOnSite: boolean;
+  sortOrder: number;
+}
+
+export interface TableSnapshot {
+  id: string;
+  name: string;
+  capacity: number;
+  active: boolean;
+}
+
+export interface CustomerSnapshot {
+  customerId: string;
+  cpfHash: string;
+  firstName: string;
+  email: string | null;
+  phoneLast4: string | null;
+  hasPhone: boolean;
+}
+
+export interface ReservationSnapshot {
+  reservationId: string;
+  customerEmail: string;
+  tableId: string | null;
+  tableName: string | null;
+  boardgameId: string | null;
+  boardgameName: string | null;
+  status: ReservationStatusSite;
+  startsAt: string;
+  endsAt: string;
+  people: number;
+  reason: string | null;
 }
 
 /** Remaining allowance of one subscription (site id) in its running cycle. */
@@ -245,14 +359,16 @@ export interface LojaFoto {
   planos?: PlanoFoto[];
 }
 
-/** Plano de assinatura como o site mostra e cobra. */
+/** Membership plan as displayed and billed on the website. */
 export interface PlanoFoto {
   nivel: number;
   nome: string;
   precoCentavos: number;
-  inscricoes: number;          // inscrições em torneios semanais por mês
-  consumacaoCentavos: number;  // consumação na loja por mês
-  descontoBp: number;          // desconto nas compras (500 = 5%)
+  inscricoes: number;            // weekly tournament entries per month
+  consumacaoCentavos: number;    // store credit per month
+  descontoBp: number;            // store discount (500 = 5%)
+  weeklyBoardgameHours?: number; // included boardgame hours per week
+  boardgameGuests?: number;      // additional guests included for boardgame sessions
 }
 
 /** Foto de produto enviada pelo PDV (POST /api/pdv-sync/foto). O site guarda e devolve a URL pública. */
@@ -304,6 +420,11 @@ const data = (v: unknown) => { const t = texto(v, 40); return t && !Number.isNaN
 const metodoOnline = (v: unknown): MetodoOnline | null => (v === "PIX" || v === "CREDITO" || v === "DEBITO" ? v : null);
 const idPagamento = (v: unknown) => { const t = texto(v, 64); return t && /^[A-Za-z0-9_-]+$/.test(t) ? t : null; };
 
+const emailTexto = (v: unknown) => {
+  const t = texto(v, 120)?.toLowerCase() ?? null;
+  return t && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t) ? t : null;
+};
+
 /** Confere um evento vindo do site. Devolve null se o formato for inválido (o evento é recusado, não trava a fila). */
 export function lerEvento(bruto: unknown): EventoSite | null {
   if (!bruto || typeof bruto !== "object") return null;
@@ -313,6 +434,8 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   if (!id || !criadoEm) return null;
   if (e.tipo === "PAGAMENTO_APROVADO") return lerPagamentoPedido(id, criadoEm, e);
   if (e.tipo === "ASSINATURA_PAGA" || e.tipo === "ASSINATURA_CANCELADA") return lerEventoAssinatura(id, criadoEm, e);
+  if (e.tipo === "CLIENTE_EMAIL_ADICIONADO" || e.tipo === "CLIENTE_CADASTRADO") return readCustomerEvent(id, criadoEm, e);
+  if (e.tipo === "RESERVA_CRIADA" || e.tipo === "RESERVA_CANCELADA") return readReservationEvent(id, criadoEm, e);
   const pedidoId = texto(e.pedidoId, 64);
   if (!pedidoId || !UUID.test(pedidoId) || e.tipo !== "PEDIDO_CRIADO") return null;
   const p = e.payload as Record<string, unknown> | undefined;
@@ -367,6 +490,52 @@ function lerEventoAssinatura(id: number, criadoEm: string, e: Record<string, unk
   return {
     id, tipo: "ASSINATURA_PAGA", assinaturaId, criadoEm,
     payload: { nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone } },
+  };
+}
+
+function readCustomerEvent(
+  id: number, criadoEm: string, e: Record<string, unknown>,
+): CustomerEmailAddedEvent | CustomerSignedUpEvent | null {
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!p || typeof p !== "object") return null;
+  if (e.tipo === "CLIENTE_EMAIL_ADICIONADO") {
+    const customerId = texto(p.customerId, 64);
+    const email = emailTexto(p.email);
+    if (!customerId || !email) return null;
+    return { id, tipo: "CLIENTE_EMAIL_ADICIONADO", criadoEm, payload: { customerId, email } };
+  }
+  const name = texto(p.name, 80);
+  const cpf = texto(p.cpf, 11);
+  const email = emailTexto(p.email);
+  const phone = texto(p.phone, 20);
+  if (!name || !cpf || !/^\d{11}$/.test(cpf) || !email || !phone || !/^\d{10,13}$/.test(phone)) return null;
+  return { id, tipo: "CLIENTE_CADASTRADO", criadoEm, payload: { name, cpf, email, phone } };
+}
+
+function readReservationEvent(
+  id: number, criadoEm: string, e: Record<string, unknown>,
+): ReservationCreatedEvent | ReservationCancelledEvent | null {
+  const p = e.payload as Record<string, unknown> | undefined;
+  if (!p || typeof p !== "object") return null;
+  const reservationId = texto(p.reservationId, 64);
+  if (!reservationId || !UUID.test(reservationId)) return null;
+  if (e.tipo === "RESERVA_CANCELADA") {
+    const reason = p.reason === null || p.reason === undefined ? null : texto(p.reason, 300);
+    if (reason === null && p.reason != null) return null;
+    return { id, tipo: "RESERVA_CANCELADA", criadoEm, payload: { reservationId, reason } };
+  }
+  const customerEmail = emailTexto(p.customerEmail);
+  const tableId = p.tableId === null || p.tableId === undefined ? null : texto(p.tableId, 64);
+  const boardgameId = p.boardgameId === null || p.boardgameId === undefined ? null : texto(p.boardgameId, 64);
+  const startsAt = data(p.startsAt);
+  const endsAt = data(p.endsAt);
+  const people = inteiro(p.people, 1, 20);
+  const notes = p.notes === null || p.notes === undefined ? null : texto(p.notes, 200);
+  if (!customerEmail || (p.tableId != null && !tableId) || (p.boardgameId != null && !boardgameId)) return null;
+  if (!startsAt || !endsAt || Date.parse(endsAt) <= Date.parse(startsAt) || !people || (p.notes != null && !notes)) return null;
+  return {
+    id, tipo: "RESERVA_CRIADA", criadoEm,
+    payload: { reservationId, customerEmail, tableId, boardgameId, startsAt, endsAt, people, notes },
   };
 }
 
@@ -497,11 +666,89 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
       });
     }
   }
+  const boardgames = e.boardgames === undefined ? undefined : parseBoardgamesSnapshot(e.boardgames);
+  const tables = e.tables === undefined ? undefined : parseTablesSnapshot(e.tables);
+  const customers = e.customers === undefined ? undefined : parseCustomersSnapshot(e.customers);
+  const reservations = e.reservations === undefined ? undefined : parseReservationsSnapshot(e.reservations);
+  if (boardgames === null || tables === null || customers === null || reservations === null) return null;
   return {
     pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos,
     ...(loja ? { loja } : {}), ...(assinaturasCanceladas ? { assinaturasCanceladas } : {}),
     ...(saldosAssinaturas ? { saldosAssinaturas } : {}),
+    ...(boardgames ? { boardgames } : {}),
+    ...(tables ? { tables } : {}),
+    ...(customers ? { customers } : {}),
+    ...(reservations ? { reservations } : {}),
   };
+}
+
+function parseBoardgamesSnapshot(v: unknown): BoardgameSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 1_000) return null;
+  const out: BoardgameSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const id = texto(raw?.id, 64), slug = texto(raw?.slug, 120), name = texto(raw?.name, 120);
+    const players = texto(raw?.players, 40), tag = texto(raw?.tag, 80), publisher = texto(raw?.publisher, 120);
+    const sortOrder = inteiro(raw?.sortOrder, 0, 100_000);
+    const img = raw?.imageUrl;
+    const imageUrl = img === null
+      ? null
+      : typeof img === "string" && ((img.startsWith("https://") && img.length <= 500) || /^[a-z0-9._-]{1,120}$/i.test(img))
+        ? img
+        : undefined;
+    if (!id || !slug || !SLUG.test(slug) || !name || !players || !tag || !publisher || sortOrder === null || imageUrl === undefined) return null;
+    if (!BOARDGAME_CATEGORIES.includes(raw?.category as BoardgameCategorySite)) return null;
+    if (!BOARDGAME_STATUSES.includes(raw?.status as BoardgameStatusSite)) return null;
+    if (typeof raw?.visibleOnSite !== "boolean") return null;
+    out.push({
+      id, slug, name, category: raw.category as BoardgameCategorySite, players, tag, publisher,
+      imageUrl, status: raw.status as BoardgameStatusSite, visibleOnSite: raw.visibleOnSite, sortOrder,
+    });
+  }
+  return out;
+}
+
+function parseTablesSnapshot(v: unknown): TableSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 200) return null;
+  const out: TableSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const id = texto(raw?.id, 64), name = texto(raw?.name, 80), capacity = inteiro(raw?.capacity, 1, 100);
+    if (!id || !name || !capacity || typeof raw?.active !== "boolean") return null;
+    out.push({ id, name, capacity, active: raw.active });
+  }
+  return out;
+}
+
+function parseCustomersSnapshot(v: unknown): CustomerSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 20_000) return null;
+  const out: CustomerSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const customerId = texto(raw?.customerId, 64), firstName = texto(raw?.firstName, 80);
+    const cpfHash = typeof raw?.cpfHash === "string" && /^[0-9a-f]{64}$/.test(raw.cpfHash) ? raw.cpfHash : null;
+    const email = raw?.email === null ? null : emailTexto(raw?.email);
+    const phoneLast4 = raw?.phoneLast4 === null ? null : typeof raw?.phoneLast4 === "string" && /^\d{4}$/.test(raw.phoneLast4) ? raw.phoneLast4 : undefined;
+    if (!customerId || !firstName || !cpfHash || (email === null && raw?.email !== null) || phoneLast4 === undefined || typeof raw?.hasPhone !== "boolean") return null;
+    out.push({ customerId, cpfHash, firstName, email, phoneLast4, hasPhone: raw.hasPhone });
+  }
+  return out;
+}
+
+function parseReservationsSnapshot(v: unknown): ReservationSnapshot[] | null {
+  if (!Array.isArray(v) || v.length > 2_000) return null;
+  const out: ReservationSnapshot[] = [];
+  for (const raw of v as Record<string, unknown>[]) {
+    const reservationId = texto(raw?.reservationId, 64), customerEmail = emailTexto(raw?.customerEmail);
+    const tableId = textoOpcional(raw?.tableId, 64), tableName = textoOpcional(raw?.tableName, 80);
+    const boardgameId = textoOpcional(raw?.boardgameId, 64), boardgameName = textoOpcional(raw?.boardgameName, 120);
+    const startsAt = data(raw?.startsAt), endsAt = data(raw?.endsAt);
+    const people = inteiro(raw?.people, 1, 50), reason = textoOpcional(raw?.reason, 300);
+    if (!reservationId || !UUID.test(reservationId) || !customerEmail || !RESERVATION_STATUSES.includes(raw?.status as ReservationStatusSite)) return null;
+    if (tableId === undefined || tableName === undefined || boardgameId === undefined || boardgameName === undefined || !startsAt || !endsAt || !people || reason === undefined) return null;
+    out.push({
+      reservationId, customerEmail, tableId, tableName, boardgameId, boardgameName,
+      status: raw.status as ReservationStatusSite, startsAt, endsAt, people, reason,
+    });
+  }
+  return out;
 }
 
 /** Confere a lista de planos do envio. null = inválida. */
@@ -512,8 +759,14 @@ export function lerPlanos(v: unknown): PlanoFoto[] | null {
     const nivel = inteiro(raw?.nivel, 1, 99), nome = texto(raw?.nome, 60), preco = inteiro(raw?.precoCentavos, 100, 10_000_000);
     const inscricoes = inteiro(raw?.inscricoes, 0, 100), consumacao = inteiro(raw?.consumacaoCentavos, 0, 10_000_000), desconto = inteiro(raw?.descontoBp, 0, 5_000);
     if (!nivel || !nome || !preco || inscricoes === null || consumacao === null || desconto === null) return null;
+    const weeklyBoardgameHours = raw?.weeklyBoardgameHours === undefined ? undefined : inteiro(raw.weeklyBoardgameHours, 0, 168);
+    const boardgameGuests = raw?.boardgameGuests === undefined ? undefined : inteiro(raw.boardgameGuests, 0, 20);
+    if (weeklyBoardgameHours === null || boardgameGuests === null) return null;
     if (out.some((p) => p.nivel === nivel)) return null;
-    out.push({ nivel, nome, precoCentavos: preco, inscricoes, consumacaoCentavos: consumacao, descontoBp: desconto });
+    const plan: PlanoFoto = { nivel, nome, precoCentavos: preco, inscricoes, consumacaoCentavos: consumacao, descontoBp: desconto };
+    if (weeklyBoardgameHours !== undefined) plan.weeklyBoardgameHours = weeklyBoardgameHours;
+    if (boardgameGuests !== undefined) plan.boardgameGuests = boardgameGuests;
+    out.push(plan);
   }
   return out.sort((a, b) => a.nivel - b.nivel);
 }
