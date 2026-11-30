@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import Icon from '../../components/Icon.astro';
 import { CONTRATO_TROCA_IMEDIATA, membroDaSessao, pedidosDaSessao, planosDoSite, type Membro, type PedidoDoMembro } from '../../lib/assinaturas';
 import { sql } from '../../lib/db';
 import { customerFromSession, type CustomerSessionInfo } from '../../lib/customer-account';
@@ -102,6 +103,12 @@ const statusDoPedido = (status: string) =>
 				? 'Aguardando pagamento'
 				: 'Cancelado';
 const saldo = membro?.saldo ?? null;
+// Coming back from the checkout (?pago=): say it worked, so the visitor is not left guessing
+const paidBanner = ({
+	cartao: 'Assinatura recebida! Seu plano começa assim que o Mercado Pago aprovar o pagamento (leva alguns segundos).',
+	pix: 'Pix confirmado! Seu plano já está ativo.',
+	troca: 'Mudança recebida! Seu novo plano começa assim que o pagamento for aprovado.',
+} as Record<string, string>)[Astro.url.searchParams.get('pago') ?? ''];
 // Plan change: other plans, bigger ones paid now, smaller ones from the next renewal
 const pendingPlan = membro?.troca ? planos.find((p) => p.nivel === membro!.troca!.nivel) : undefined;
 const otherPlans = membro?.status === 'ATIVA' && plano && !membro.troca ? planos.filter((p) => p.nivel !== membro!.nivel) : [];
@@ -130,6 +137,13 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 							<button type="submit" class="link-botao">Sair</button>
 						</form>
 					</header>
+
+					{paidBanner && membro && (
+						<p class="pago-aviso" role="status">
+							<Icon name="lucide:check" size={18} />
+							<span>{paidBanner}</span>
+						</p>
+					)}
 
 					{membro ? (
 						<>
@@ -172,7 +186,7 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 								{pixLiberado && (
 									<div class="pix-bloco">
 										<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : emDia ? 'Antecipar próximo mês' : 'Renovar próximo mês'}</h3>
-										<button type="button" class="button button-yellow form-submit" data-role="gerar">
+										<button type="button" class:list={['button form-submit', !emDia && 'button-yellow']} data-role="gerar">
 											Gerar Pix{plano ? ` (${brl(plano.precoCentavos)})` : ''}
 										</button>
 										<div class="pix-code" data-role="codigo" hidden>
@@ -265,8 +279,30 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 					)}
 
 					{!sessao?.membroId && (
+						<section class="form-panel" aria-labelledby="pedidos-titulo">
+							<h2 id="pedidos-titulo">Seus pedidos</h2>
+							{pedidos.length === 0 ? (
+								<p>Você ainda não tem pedidos.</p>
+							) : (
+								<ul class="pedidos" role="list">
+									{pedidos.map((p) => (
+										<li>
+											<div>
+												<b>Pedido #{p.numero}</b>
+												<span>{data(p.criadoEm)} · {brl(p.totalCentavos)}</span>
+												<span>{statusDoPedido(p.status)}</span>
+											</div>
+											<a href={`/loja/pedido?id=${p.id}`}>Ver pedido<span class="sr-only"> #{p.numero}</span></a>
+										</li>
+									))}
+								</ul>
+							)}
+						</section>
+					)}
+
+					{!sessao?.membroId && (
 						<section class="form-panel" id="reservar" aria-labelledby="reservas-titulo">
-							<h2 id="reservas-titulo">Reservar mesa e jogo</h2>
+							<h2 id="reservas-titulo">Reservas</h2>
 							{reservations.length > 0 && (
 								<ul class="pedidos" role="list" aria-label="Suas reservas">
 									{reservations.map((r) => (
@@ -296,6 +332,8 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 							<p class="form-help" data-role="reserva-lista-status" role="status" aria-live="polite"></p>
 
 							{reservationOpts.reservationsEnabled ? (
+								<details class="reserva-abrir" data-role="reserva-abrir">
+								<summary class="button">Reservar mesa ou jogo</summary>
 								<form class="form-grid reserva-form" data-role="reserva-form" novalidate>
 									<p class="form-alert" data-role="reserva-erro" role="alert" tabindex="-1" hidden />
 									<p class="form-help" data-role="reserva-status" role="status" aria-live="polite"></p>
@@ -356,30 +394,9 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 										Solicitar reserva
 									</button>
 								</form>
+								</details>
 							) : (
 								<p class="form-help">As reservas pelo site ficam disponíveis assim que o sistema da loja sincronizar.</p>
-							)}
-						</section>
-					)}
-
-					{!sessao?.membroId && (
-						<section class="form-panel" aria-labelledby="pedidos-titulo">
-							<h2 id="pedidos-titulo">Seus pedidos</h2>
-							{pedidos.length === 0 ? (
-								<p>Você ainda não tem pedidos.</p>
-							) : (
-								<ul class="pedidos" role="list">
-									{pedidos.map((p) => (
-										<li>
-											<div>
-												<b>Pedido #{p.numero}</b>
-												<span>{data(p.criadoEm)} · {brl(p.totalCentavos)}</span>
-												<span>{statusDoPedido(p.status)}</span>
-											</div>
-											<a href={`/loja/pedido?id=${p.id}`}>Ver pedido<span class="sr-only"> #{p.numero}</span></a>
-										</li>
-									))}
-								</ul>
 							)}
 						</section>
 					)}
@@ -445,6 +462,24 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 	h3 {
 		margin: 0;
 		font-size: 1.125rem;
+	}
+
+	.pago-aviso {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 0.875rem 1rem;
+		border-inline-start: 4px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--surface-warm);
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.pago-aviso :global(.icon) {
+		flex: none;
+		margin-block-start: 0.15rem;
 	}
 
 	.linhas,
@@ -519,6 +554,12 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 		margin: 0;
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
+	}
+
+	.saldos {
+		margin: 0;
+		padding-inline: 0;
+		list-style: none;
 	}
 
 	.saldos li {
@@ -629,6 +670,21 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 
 	.reserva-form {
 		inline-size: 100%;
+	}
+
+	/* The reservation form stays closed until asked for: the page leads with plan, balance and orders */
+	.reserva-abrir > summary {
+		inline-size: fit-content;
+		list-style: none;
+		cursor: pointer;
+	}
+
+	.reserva-abrir > summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.reserva-abrir[open] > summary {
+		margin-block-end: 1rem;
 	}
 
 	.reserva-linha {

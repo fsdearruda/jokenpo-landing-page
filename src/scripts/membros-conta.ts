@@ -153,6 +153,9 @@ if (root) {
 		if (document.visibilityState === 'visible' && watching) void poll();
 	});
 
+	// Links to /membros/conta#reservar open the (collapsed) reservation form
+	const reservationToggle = $<HTMLDetailsElement>('[data-role="reserva-abrir"]');
+	if (reservationToggle && location.hash === '#reservar') reservationToggle.open = true;
 	const reservationForm = $<HTMLFormElement>('[data-role="reserva-form"]');
 	if (reservationForm) {
 		const resError = $('[data-role="reserva-erro"]')!;

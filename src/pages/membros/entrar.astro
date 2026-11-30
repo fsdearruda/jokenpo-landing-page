@@ -105,11 +105,10 @@ if (token && Astro.request.method === 'POST') {
 								type="text"
 								autocomplete="username"
 								maxlength="120"
-								placeholder="seu@email.com ou 000.000.000-00"
+								placeholder="nome@email.com ou CPF"
 								required
-								aria-describedby="e-identificador-ajuda e-identificador-erro"
+								aria-describedby="e-identificador-erro"
 							/>
-							<p class="form-help" id="e-identificador-ajuda">Já é cliente da loja? Digite seu CPF ou e-mail para entrar ou concluir seu cadastro.</p>
 							<p class="form-error" id="e-identificador-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar</button>

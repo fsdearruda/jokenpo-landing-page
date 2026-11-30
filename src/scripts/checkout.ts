@@ -457,7 +457,8 @@ if (found) {
 				showPix(body.pix);
 				return;
 			}
-			location.assign(body.redirecionar ?? '/membros/conta');
+			// the account page confirms it (?pago=): card subscription received, or the upgrade paid
+			location.assign(upgradeMethod ? '/membros/conta?pago=troca' : '/membros/conta?pago=cartao');
 		} catch {
 			showPayError('Sem conexão com a internet. Verifique sua rede e tente novamente.');
 			await startPayment(true);
@@ -510,7 +511,9 @@ if (found) {
 			if (response.ok) {
 				const body = (await response.json()) as { membro: { status: string }; pix: Payment | null };
 				// an upgrading member is already active: only the new plan's Pix tells it was paid
-				if ((!upgradeMethod && body.membro.status === 'ATIVA') || body.pix?.status === 'APROVADO') return location.assign('/membros/conta');
+				if ((!upgradeMethod && body.membro.status === 'ATIVA') || body.pix?.status === 'APROVADO') {
+					return location.assign(upgradeMethod ? '/membros/conta?pago=troca' : '/membros/conta?pago=pix');
+				}
 				if (body.pix?.status === 'EXPIRADO') {
 					// the subscription stays pending: the account page generates a new code
 					return location.assign('/membros/conta');

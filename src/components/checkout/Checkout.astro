@@ -300,6 +300,13 @@ const copy = {
 		align-items: start;
 	}
 
+	/* Phones: what is being bought (and its price) comes before the form, not under it */
+	@media (max-width: 899.98px) {
+		.checkout-resumo {
+			order: -1;
+		}
+	}
+
 	@media (min-width: 900px) {
 		.checkout-grid {
 			grid-template-columns: minmax(0, 1fr) 22rem;
