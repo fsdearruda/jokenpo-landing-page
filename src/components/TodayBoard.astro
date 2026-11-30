@@ -1,0 +1,366 @@
+---
+import { site } from '../lib/content';
+import ArrowIcon from './ArrowIcon.astro';
+
+const { hours, agenda, location } = site;
+
+const WEEKDAY_INDEX: Record<string, number> = {
+	Sunday: 0,
+	Monday: 1,
+	Tuesday: 2,
+	Wednesday: 3,
+	Thursday: 4,
+	Friday: 5,
+	Saturday: 6,
+};
+const AGENDA_DAY_INDEX: Record<string, number> = { DOM: 0, SEG: 1, TER: 2, QUA: 3, QUI: 4, SEX: 5, SAB: 6 };
+// The agenda day is free text in the CMS: accept "Sáb", "sab", "Sábado" and so on.
+const agendaDay = (label: string) =>
+	AGENDA_DAY_INDEX[label.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().slice(0, 3).toUpperCase()];
+
+/** First "18h30" / "18h" found in the event detail, normalised to HH:MM. Empty = all day. */
+function eventStart(detail: string): string {
+	const match = detail.match(/(\d{1,2})h(\d{2})?/);
+	return match ? `${match[1].padStart(2, '0')}:${match[2] ?? '00'}` : '';
+}
+
+const openHours = hours.filter((entry) => !entry.closed);
+const scheduleData = {
+	hours: openHours
+		.filter((entry) => entry.opens && entry.closes)
+		.map((entry) => ({
+			days: (entry.schemaDays ?? []).map((day) => WEEKDAY_INDEX[day]).filter((day) => day !== undefined),
+			opens: entry.opens,
+			closes: entry.closes,
+		})),
+	events: agenda.map((event) => ({
+		day: agendaDay(event.day),
+		dayLabel: event.day,
+		name: event.name,
+		start: eventStart(event.detail),
+	})),
+};
+const canCompute = scheduleData.hours.some((entry) => entry.days.length > 0);
+---
+
+<section class="today-board" aria-labelledby="today-title" data-today-board data-schedule={canCompute ? JSON.stringify(scheduleData) : undefined}>
+	<div class="today-stub">
+		<p class="today-kicker" id="today-title">HOJE NA JOKENPO</p>
+	</div>
+	<div class="today-main">
+		<div class="today-cell">
+			<p class="today-label">Loja</p>
+			<p class="today-value" data-today-status>
+				{openHours.map(({ day, open }, index) => (
+					<>
+						{index > 0 && <br />}
+						<span>{day} · {open}</span>
+					</>
+				))}
+			</p>
+			<p class="today-note" data-today-status-note></p>
+		</div>
+		<div class="today-cell">
+			<p class="today-label">Jogo da vez</p>
+			<p class="today-value" data-today-event>
+				Torneios toda semana
+			</p>
+			<p class="today-note" data-today-event-note>
+				<a href="#agenda">Ver agenda completa</a>
+			</p>
+		</div>
+		<a
+			class="today-route"
+			data-umami-event="rota"
+			data-umami-event-local="hoje"
+			href={location.mapsUrl}
+			target="_blank"
+			rel="noopener noreferrer"
+		>
+			<span>Como chegar</span>
+			<ArrowIcon size={16} />
+		</a>
+	</div>
+</section>
+
+<script>
+	type Hours = { days: number[]; opens: string; closes: string };
+	type Event = { day: number; dayLabel: string; name: string; start: string };
+	type Schedule = { hours: Hours[]; events: Event[] };
+
+	function toMinutes(time: string): number {
+		const [hour, minute] = time.split(':').map(Number);
+		return hour * 60 + (minute || 0);
+	}
+
+	function label(time: string): string {
+		const [hour, minute] = time.split(':');
+		return minute === '00' ? `${Number(hour)}h` : `${Number(hour)}h${minute}`;
+	}
+
+	const DAY_NAMES = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+	const WEEKDAYS: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+	function enhance(root: HTMLElement, schedule: Schedule) {
+		const formatter = new Intl.DateTimeFormat('en-US', {
+			timeZone: 'America/Fortaleza',
+			weekday: 'short',
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23',
+		});
+		const parts = Object.fromEntries(formatter.formatToParts(new Date()).map((part) => [part.type, part.value]));
+		const today = WEEKDAYS[parts.weekday];
+		const now = Number(parts.hour) * 60 + Number(parts.minute);
+		if (today === undefined || Number.isNaN(now)) return;
+
+		const hoursFor = (day: number) => schedule.hours.find((entry) => entry.days.includes(day));
+
+		let status = '';
+		let statusNote = '';
+		let open = false;
+		const todayHours = hoursFor(today);
+		if (todayHours && now >= toMinutes(todayHours.opens) && now < toMinutes(todayHours.closes)) {
+			open = true;
+			status = 'Aberta agora';
+			statusNote = `Fecha às ${label(todayHours.closes)}`;
+		} else {
+			if (todayHours && now < toMinutes(todayHours.opens)) {
+				status = `Abre hoje às ${label(todayHours.opens)}`;
+			} else {
+				status = todayHours ? 'Fechada por hoje' : 'Fechada hoje';
+				for (let offset = 1; offset <= 7; offset++) {
+					const day = (today + offset) % 7;
+					const next = hoursFor(day);
+					if (next) {
+						const when = offset === 1 ? 'amanhã' : DAY_NAMES[day];
+						statusNote = `Abre ${when} às ${label(next.opens)}`;
+						break;
+					}
+				}
+			}
+		}
+
+		let eventLine = '';
+		let eventNote = '';
+		// Today's event counts until the store closes; a timed one also drops out two hours after it starts.
+		const upcoming = (event: Event, offset: number) => {
+			if (offset > 0) return true;
+			if (todayHours && now >= toMinutes(todayHours.closes)) return false;
+			return !event.start || toMinutes(event.start) >= now - 120;
+		};
+		for (let offset = 0; offset <= 7; offset++) {
+			const day = (today + offset) % 7;
+			const event = schedule.events.find((entry) => entry.day === day);
+			if (!event || !upcoming(event, offset)) continue;
+			const when = offset === 0 ? 'Hoje' : offset === 1 ? 'Amanhã' : event.dayLabel;
+			eventLine = event.name;
+			eventNote = `${when} · ${event.start ? label(event.start) : 'o dia todo'}`;
+			break;
+		}
+
+		const set = (selector: string, text: string) => {
+			const node = root.querySelector<HTMLElement>(selector);
+			if (node) node.textContent = text;
+		};
+		set('[data-today-status]', status);
+		set('[data-today-status-note]', statusNote);
+		if (eventLine) {
+			set('[data-today-event]', eventLine);
+			set('[data-today-event-note]', eventNote);
+		}
+		root.dataset.open = String(open);
+		root.dataset.ready = 'true';
+	}
+
+	const board = document.querySelector<HTMLElement>('[data-today-board]');
+	if (board?.dataset.schedule) {
+		try {
+			enhance(board, JSON.parse(board.dataset.schedule) as Schedule);
+		} catch {
+			// Keep the static weekly fallback.
+		}
+	}
+</script>
+
+<style>
+	.today-board {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		margin-block-end: 1.25rem;
+		border: 2px solid var(--ink);
+		border-radius: var(--radius-card);
+		background: var(--ink);
+		color: var(--white);
+		box-shadow: 5px 5px 0 var(--pink);
+	}
+
+	.today-stub {
+		display: grid;
+		place-items: center;
+		padding: 0.75rem 0.5rem;
+		border-inline-end: 2px dashed var(--ink-3);
+		border-radius: calc(var(--radius-card) - 2px) 0 0 calc(var(--radius-card) - 2px);
+		background: var(--yellow);
+		color: var(--ink);
+	}
+
+	.today-kicker {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: 0.75rem;
+		letter-spacing: 0.08em;
+		line-height: 1;
+		writing-mode: vertical-rl;
+		transform: rotate(180deg);
+		white-space: nowrap;
+	}
+
+	.today-main {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.75rem 1.25rem;
+		padding: 0.875rem 1.125rem;
+		min-inline-size: 0;
+	}
+
+	.today-cell {
+		min-inline-size: 0;
+	}
+
+	.today-label {
+		margin: 0 0 0.25rem;
+		color: var(--cyan);
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.16em;
+		text-transform: uppercase;
+	}
+
+	.today-value {
+		margin: 0;
+		font-size: 0.9375rem;
+		font-weight: 700;
+		line-height: 1.35;
+		font-variant-numeric: tabular-nums;
+		/* Reserve two lines so the script never shifts the layout. */
+		min-block-size: 2.7em;
+	}
+
+	.today-note {
+		margin: 0.125rem 0 0;
+		color: var(--mist);
+		font-size: 0.8125rem;
+		font-weight: 600;
+		line-height: 1.4;
+		min-block-size: 1.4em;
+	}
+
+	.today-note a {
+		display: inline-flex;
+		align-items: center;
+		min-block-size: 2.75rem;
+		margin-block: -0.75rem;
+		color: var(--cyan);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+	.today-board[data-ready='true'] .today-value {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.today-board[data-ready='true'] [data-today-status]::before {
+		flex: none;
+		inline-size: 0.625rem;
+		block-size: 0.625rem;
+		border: 2px solid var(--white);
+		border-radius: 50%;
+		background: var(--pink);
+		content: '';
+	}
+
+	.today-board[data-open='true'] [data-today-status]::before {
+		background: var(--success);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.today-board[data-open='true'] [data-today-status]::before {
+			animation: today-pulse 2s ease-in-out infinite;
+		}
+	}
+
+	@keyframes today-pulse {
+		50% {
+			opacity: 0.45;
+		}
+	}
+
+	.today-route {
+		grid-column: 1 / -1;
+		display: inline-flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		min-block-size: 2.75rem;
+		padding-block-start: 0.625rem;
+		border-block-start: 2px dashed var(--ink-3);
+		color: var(--yellow);
+		font-size: 0.875rem;
+		font-weight: 700;
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+	.today-route:hover {
+		color: var(--white);
+	}
+
+	/* Phones: the label runs across the top instead of down the side, and the two cells stay side by side, so the
+	   board is about half as tall and the top banner fits on the first screen. */
+	@media (max-width: 800px) {
+		.today-board {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.today-stub {
+			place-items: center start;
+			padding: 0.5rem 0.875rem;
+			border-inline-end: 0;
+			border-block-end: 2px dashed var(--ink-3);
+			border-radius: calc(var(--radius-card) - 2px) calc(var(--radius-card) - 2px) 0 0;
+		}
+
+		.today-kicker {
+			writing-mode: horizontal-tb;
+			transform: none;
+		}
+
+		.today-main {
+			gap: 0.5rem 1rem;
+			padding: 0.75rem 0.875rem 0.25rem;
+		}
+
+		.today-label {
+			margin-block-end: 0.125rem;
+			font-size: 0.6875rem;
+		}
+
+		.today-value {
+			font-size: 0.875rem;
+		}
+
+		.today-route {
+			padding-block-start: 0.25rem;
+		}
+	}
+
+	@media (forced-colors: active) {
+		.today-board,
+		.today-stub {
+			border-color: CanvasText;
+		}
+	}
+</style>

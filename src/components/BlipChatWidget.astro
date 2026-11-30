@@ -5,15 +5,16 @@ const commonUrl = import.meta.env.PUBLIC_BLIP_COMMON_URL?.trim() ?? '';
 
 {
 	appKey && (
-		<>
+		<li>
 			<div id="blip-chat-config" data-app-key={appKey} data-common-url={commonUrl || undefined} hidden />
-			{/* Botão próprio: o widget do Blip (script + iframe) só carrega quando alguém pede o chat, não a cada visita */}
-			<button type="button" class="blip-lancador" id="blip-lancador" aria-label="Abrir chat de atendimento da Jokenpo">
+			{/* Load the chat widget on demand. */}
+			<button type="button" class="blip-lancador" id="blip-lancador" aria-expanded="false" aria-label="Abrir chat de atendimento da Jokenpo">
 				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" aria-hidden="true" width="28" height="28">
 					<path d="M4 5.5C4 4.12 5.12 3 6.5 3h11C18.88 3 20 4.12 20 5.5v8c0 1.38-1.12 2.5-2.5 2.5H10l-4.5 3.6c-.66.53-1.5.06-1.5-.78V5.5Z" fill="currentColor" />
 				</svg>
+				<span>Chat de atendimento</span>
 			</button>
-		</>
+		</li>
 	)
 }
 
@@ -29,35 +30,45 @@ const commonUrl = import.meta.env.PUBLIC_BLIP_COMMON_URL?.trim() ?? '';
 			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4 5.5C4 4.12 5.12 3 6.5 3h11C18.88 3 20 4.12 20 5.5v8c0 1.38-1.12 2.5-2.5 2.5H10l-4.5 3.6c-.66.53-1.5.06-1.5-.78V5.5Z" fill="#0E0E10"/></svg>';
 		const buttonIcon = `data:image/svg+xml;utf8,${encodeURIComponent(chatIconSvg)}`;
 
+		let toggleChat: (() => void) | undefined;
+		const getLauncher = () => document.getElementById('blip-chat-open-iframe');
 		const syncLauncherState = (isOpen: boolean) => {
-			const launcher = document.getElementById('blip-chat-open-iframe');
-			if (!launcher) return;
-			launcher.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-			launcher.setAttribute('aria-label', isOpen ? 'Fechar chat de atendimento da Jokenpo' : 'Abrir chat de atendimento da Jokenpo');
+			const launcher = getLauncher();
+			lancador.setAttribute('aria-expanded', String(isOpen));
+			launcher?.setAttribute('aria-expanded', String(isOpen));
+			launcher?.setAttribute('aria-label', 'Fechar chat de atendimento da Jokenpo');
+			if (isOpen) launcher?.focus();
+			else lancador.focus();
 		};
 
-		/** Espera o botão do Blip aparecer (o widget monta o DOM depois do build). */
-		const esperarLauncher = () =>
+		const waitForLauncher = () =>
 			new Promise<HTMLElement | null>((resolve) => {
-				const achar = () => document.getElementById('blip-chat-open-iframe');
-				if (achar()) return resolve(achar());
-				const obs = new MutationObserver(() => {
-					if (achar()) {
-						obs.disconnect();
-						resolve(achar());
-					}
+				const existing = getLauncher();
+				if (existing) return resolve(existing);
+				const observer = new MutationObserver(() => {
+					const launcher = getLauncher();
+					if (!launcher) return;
+					clearTimeout(timeout);
+					observer.disconnect();
+					resolve(launcher);
 				});
-				obs.observe(document.body, { childList: true, subtree: true });
-				setTimeout(() => {
-					obs.disconnect();
-					resolve(achar());
+				const timeout = setTimeout(() => {
+					observer.disconnect();
+					resolve(null);
 				}, 8000);
+				observer.observe(document.body, { childList: true, subtree: true });
 			});
 
-		const abrirChat = async () => {
+		const openChat = async () => {
 			registrar('chat-abrir');
+			if (toggleChat) {
+				toggleChat();
+				return;
+			}
+
 			lancador.disabled = true;
 			lancador.setAttribute('aria-busy', 'true');
+			let disposeChat: (() => void) | undefined;
 			try {
 				const { BlipChat } = await import('blip-chat-widget');
 				const client = new BlipChat()
@@ -66,31 +77,34 @@ const commonUrl = import.meta.env.PUBLIC_BLIP_COMMON_URL?.trim() ?? '';
 					.withEventHandler(BlipChat.ENTER_EVENT, () => syncLauncherState(true))
 					.withEventHandler(BlipChat.LEAVE_EVENT, () => syncLauncherState(false));
 				if (commonUrl) client.withCustomCommonUrl(commonUrl);
+				disposeChat = () => client.destroy();
 				client.build();
 
-				const launcher = await esperarLauncher();
-				if (launcher) {
-					launcher.setAttribute('role', 'button');
-					launcher.setAttribute('tabindex', '0');
-					launcher.addEventListener('keydown', (event) => {
-						if (event.key === 'Enter' || event.key === ' ') {
-							event.preventDefault();
-							launcher.click();
-						}
-					});
-				}
-				// O botão do Blip assume o lugar do nosso, com o chat já aberto e o foco nele
-				lancador.remove();
-				client.toogleChat();
-				launcher?.focus();
+				const launcher = await waitForLauncher();
+				if (!launcher) throw new Error('Chat launcher did not load.');
+				launcher.setAttribute('role', 'button');
+				launcher.setAttribute('tabindex', '0');
+				launcher.addEventListener('keydown', (event) => {
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+						launcher.click();
+					}
+				});
+				toggleChat = () => client.toogleChat();
+				if (lancador.getAttribute('aria-expanded') === 'true') launcher.focus();
+				else toggleChat();
 			} catch (error) {
-				console.error('[blip] não deu para abrir o chat', error);
+				disposeChat?.();
+				toggleChat = undefined;
+				lancador.setAttribute('aria-expanded', 'false');
+				console.error('[blip] Chat failed to open', error);
+			} finally {
 				lancador.disabled = false;
 				lancador.removeAttribute('aria-busy');
 			}
 		};
 
-		lancador.addEventListener('click', () => void abrirChat(), { once: true });
+		lancador.addEventListener('click', () => void openChat());
 	}
 </script>
 
@@ -173,11 +187,51 @@ const commonUrl = import.meta.env.PUBLIC_BLIP_COMMON_URL?.trim() ?? '';
 		border: 2px solid var(--ink);
 	}
 
+	.blip-lancador[aria-expanded='true'] {
+		visibility: hidden;
+	}
+
+	.blip-lancador span {
+		display: none;
+	}
+
+	#blip-chat-container #blip-chat-open-iframe:not([aria-expanded='true']) {
+		visibility: hidden;
+	}
+
 	@media (max-width: 800px) {
-		.blip-lancador,
-		#blip-chat-container #blip-chat-open-iframe {
-			right: 20px;
-			bottom: 20px;
+		.blip-lancador {
+			position: static;
+			display: inline-flex;
+			gap: 0.375rem;
+			align-items: center;
+			inline-size: auto;
+			block-size: auto;
+			min-block-size: 2.75rem;
+			border: 2px solid transparent;
+			border-radius: 8px;
+			padding-inline: 0.5rem;
+			background: transparent;
+			color: var(--yellow);
+			box-shadow: none;
+			font: inherit;
+			font-size: 0.875rem;
+			font-weight: 700;
+		}
+
+		.blip-lancador:hover {
+			color: var(--cyan);
+			box-shadow: none;
+			transform: none;
+		}
+
+		.blip-lancador span {
+			display: inline;
+		}
+
+		.blip-lancador svg {
+			inline-size: 1.125rem;
+			block-size: 1.125rem;
 		}
 	}
 

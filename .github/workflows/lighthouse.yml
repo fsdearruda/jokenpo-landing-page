@@ -35,6 +35,9 @@ jobs:
         run: |
           case "$DEPLOY_URL" in http*) ;; *) export DEPLOY_URL="https://$DEPLOY_URL" ;; esac
           echo "Medindo $DEPLOY_URL"
+          # Measure /loja only while the shop is on (otherwise it redirects home and would score the home page again)
+          shop_status=$(curl -s -o /dev/null -w '%{http_code}' -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" "$DEPLOY_URL/loja" || true)
+          if [ "$shop_status" = "200" ]; then export LH_SHOP=1; else echo "/loja answered $shop_status: shop is off, skipping it"; fi
           npx -y @lhci/cli@0.16.1 autorun --config=lighthouserc.cjs
 
       - name: Relatórios

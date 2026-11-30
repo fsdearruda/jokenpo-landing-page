@@ -22,6 +22,8 @@ const { banner, id, class: className, eager = false, sizes = '100vw', dated = tr
 const { ratio, mobileRatio, shape } = bannerFrame(banner);
 const many = banner.slides.length > 1;
 const hasEditorial = banner.slides.some((slide) => !hasSlideArtwork(slide));
+// No artwork at all: the frame follows the text cards instead of an empty 3:1 picture frame
+const editorialOnly = banner.slides.every((slide) => !hasSlideArtwork(slide));
 const frameStyle = mobileRatio ? `--ratio: ${ratio}; --mobile-ratio: ${mobileRatio}` : `--ratio: ${ratio}`;
 
 const slides = await Promise.all(
@@ -79,7 +81,7 @@ const slides = await Promise.all(
 	class:list={[
 		'promo-banner',
 		`is-${shape}`,
-		{ 'has-editorial': hasEditorial, 'has-mobile-art': Boolean(mobileRatio), 'has-controls': many },
+		{ 'has-editorial': hasEditorial, 'is-editorial-only': editorialOnly, 'has-mobile-art': Boolean(mobileRatio), 'has-controls': many },
 		className,
 	]}
 	style={frameStyle}
@@ -384,6 +386,18 @@ const slides = await Promise.all(
 		padding-block-end: 4.5rem;
 	}
 
+	.promo-banner.is-editorial-only {
+		inline-size: 100%;
+	}
+
+	.promo-banner.is-editorial-only .banner-track {
+		aspect-ratio: auto;
+	}
+
+	.promo-banner.is-editorial-only .banner-editorial {
+		min-block-size: 15rem;
+	}
+
 	.banner-editorial.tone-yellow {
 		--slide-accent: var(--yellow);
 	}
@@ -537,8 +551,14 @@ const slides = await Promise.all(
 			flex-direction: column;
 			align-items: flex-start;
 			justify-content: center;
+			gap: 1rem;
 			min-block-size: 16.5rem;
-			padding: 1.5rem 1.25rem;
+			padding: 1.25rem;
+		}
+
+		/* Just enough room under the text for the 44px controls, 10px from the bottom */
+		.promo-banner.has-controls .banner-editorial {
+			padding-block-end: 4.125rem;
 		}
 	}
 

@@ -22,8 +22,25 @@ const root = document.querySelector<HTMLElement>('[data-pedido]');
 if (root) {
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 	const id = new URLSearchParams(location.search).get('id') ?? '';
+	const helpBox = $('[data-role="carregando-ajuda"]');
+	const retryBtn = $<HTMLButtonElement>('[data-role="tentar-novamente"]');
 	let timer: number | undefined;
+	let slowTimer: number | undefined;
+	let activeController: AbortController | null = null;
 	let firstPaint = true;
+
+	const clearSlowHelp = () => {
+		window.clearTimeout(slowTimer);
+		helpBox.hidden = true;
+	};
+
+	const scheduleSlowHelp = () => {
+		window.clearTimeout(slowTimer);
+		helpBox.hidden = true;
+		slowTimer = window.setTimeout(() => {
+			if (!$('[data-role="carregando"]').hidden) helpBox.hidden = false;
+		}, 8_000);
+	};
 
 	const action = (label: string, href: string, kind: 'primary' | 'secondary' = 'primary') => {
 		const a = document.createElement('a');
@@ -67,7 +84,9 @@ if (root) {
 	}
 
 	function paint(o: Order) {
+		clearSlowHelp();
 		$('[data-role="carregando"]').hidden = true;
+		$('[data-role="erro"]').hidden = true;
 		$('[data-role="conteudo"]').hidden = false;
 		const view = describe(o);
 		$('[data-role="numero"]').textContent = `Pedido #${o.numero}`;
@@ -98,23 +117,39 @@ if (root) {
 	}
 
 	function fail(title: string, text: string) {
+		clearSlowHelp();
 		$('[data-role="carregando"]').hidden = true;
-		$('[data-role="erro"]').hidden = false;
+		$('[data-role="conteudo"]').hidden = true;
+		const errorBox = $('[data-role="erro"]');
+		errorBox.hidden = false;
 		$('[data-role="erro-titulo"]').textContent = title;
 		$('[data-role="erro-texto"]').textContent = text;
+		errorBox.focus({ preventScroll: true });
 	}
 
-	async function load() {
+	async function load(fromRetry = false) {
+		if (firstPaint && (fromRetry || !slowTimer)) scheduleSlowHelp();
+		activeController?.abort();
+		const controller = new AbortController();
+		activeController = controller;
 		try {
-			const response = await fetch(`/api/pdv/pedidos/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
+			const response = await fetch(`/api/pdv/pedidos/${encodeURIComponent(id)}`, {
+				headers: { accept: 'application/json' },
+				signal: controller.signal,
+			});
 			if (response.status === 404) return fail('Pedido não encontrado', 'Confira o link recebido ou fale com a loja.');
 			if (!response.ok) throw new Error(String(response.status));
 			paint((await response.json()) as Order);
-		} catch {
+		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
 			if (firstPaint) fail('Não foi possível carregar o pedido', 'Atualize a página ou tente novamente em instantes.');
 			else timer = window.setTimeout(load, 10_000);
 		}
 	}
+
+	retryBtn.addEventListener('click', () => {
+		void load(true);
+	});
 
 	let copiedTimer: number | undefined;
 	$<HTMLButtonElement>('[data-role="pix-copiar"]').addEventListener('click', async (event) => {

@@ -44,11 +44,13 @@ jobs:
       - name: Integration tests
         run: pnpm test:integracao
 
-      # A cópia do contrato precisa ser igual ao main do PDV (repositório privado: token só de leitura)
+      # The contract copy must match the PDV branch this code is headed to: develop (pushes and PRs to develop)
+      # tracks the PDV's develop, everything else the PDV's main (private repo: read-only token)
       - name: Contract matches PDV
         if: env.HAS_PDV_TOKEN == 'true'
         env:
           PDV_CONTRACT_TOKEN: ${{ secrets.PDV_CONTRACT_TOKEN }}
+          PDV_CONTRACT_REF: ${{ (github.base_ref || github.ref_name) == 'develop' && 'develop' || 'main' }}
         run: pnpm sync:contract --remote
 
       - name: Build

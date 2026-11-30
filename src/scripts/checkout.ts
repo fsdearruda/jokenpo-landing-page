@@ -7,7 +7,7 @@
 import { initBotId } from 'botid/client/core';
 import { formatPrice, pixPrice } from '../lib/catalog';
 import { registrar } from './analytics';
-import { erroDa, gravarPedido, gravarSacola, lerSacola, type Line } from './sacola';
+import { erroDa, gravarPedido, gravarSacola, lerSacola, SACOLA_KEY, type Line } from './sacola';
 
 type Order = {
 	id: string;
@@ -36,9 +36,24 @@ declare global {
 const found = document.querySelector<HTMLElement>('[data-checkout]');
 if (found) {
 	const root = found;
-	initBotId({ protect: [{ path: '/api/pdv/pedidos', method: 'POST' }] });
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
-	const form = $<HTMLFormElement>('[data-role="dados"]');
+	let storageOk = true;
+	try {
+		localStorage.getItem(SACOLA_KEY);
+	} catch {
+		storageOk = false;
+	}
+	root.dataset.checkoutReady = 'true';
+	$('[data-role="carregando"]').hidden = true;
+	if (!storageOk) {
+		$('[data-role="vazio"]').hidden = true;
+		$('[data-role="conteudo"]').hidden = true;
+		const bagError = $('[data-role="erro-sacola"]');
+		bagError.hidden = false;
+		bagError.focus();
+	} else {
+		initBotId({ protect: [{ path: '/api/pdv/pedidos', method: 'POST' }] });
+		const form = $<HTMLFormElement>('[data-role="dados"]');
 	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 	const formError = $('[data-role="dados-erro"]');
 	const continueButton = $<HTMLButtonElement>('[data-role="continuar"]');
@@ -106,6 +121,40 @@ if (found) {
 		phone.setSelectionRange(pos, pos);
 	});
 
+	/* Who is buying: a signed-in store customer (account e-mail, also enforced by the server) or a first-timer.
+	   The contact fields stay behind the "Já é cliente?" step until one of the two is clear. */
+	const gate = $('[data-role="gate"]');
+	const newNote = $('[data-role="new-note"]');
+	const showContactForm = (focusTarget?: HTMLElement) => {
+		if (order) return; // an order waiting for payment already took over the step
+		gate.hidden = true;
+		form.hidden = false;
+		focusTarget?.focus();
+	};
+	$('[data-role="gate-new"]').addEventListener('click', () => showContactForm(field('nome')));
+	if (new URLSearchParams(location.search).has('novo')) {
+		newNote.hidden = false;
+		showContactForm();
+	}
+	fetch('/api/membros/sessao', { headers: { accept: 'application/json' } })
+		.then((response) => (response.ok ? response.json() : null))
+		.then((data: { cliente?: { firstName: string; email: string; maskedEmail: string } | null } | null) => {
+			const client = data?.cliente;
+			if (!client) return;
+			$('[data-role="signed-in-name"]').textContent = client.firstName || 'você';
+			$('[data-role="signed-in-email"]').textContent = client.maskedEmail;
+			$('[data-role="signed-in"]').hidden = false;
+			newNote.hidden = true;
+			// the server uses the account e-mail anyway: fill it and keep the field out of the way
+			const email = field('email');
+			email.value = client.email;
+			email.closest<HTMLElement>('.form-field')!.hidden = true;
+			showContactForm();
+		})
+		.catch(() => {
+			/* stay on the "Já é cliente?" step */
+		});
+
 	/* Step 1: create the order */
 	form.addEventListener('submit', async (event) => {
 		event.preventDefault();
@@ -114,7 +163,7 @@ if (found) {
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showFormError('Informe um e-mail válido.', 'email');
 		if (data.telefone.length < 10) return showFormError('Informe um celular válido com DDD.', 'telefone');
 		continueButton.disabled = true;
-		continueButton.textContent = 'Enviando...';
+		continueButton.textContent = 'Enviando…';
 		try {
 			const response = await fetch('/api/pdv/pedidos', {
 				method: 'POST',
@@ -348,6 +397,7 @@ if (found) {
 			order = body;
 			paintSummary();
 			form.hidden = true;
+			gate.hidden = true;
 			const box = $('[data-role="dados-resumo"]');
 			box.textContent = `Pedido #${body.numero}`;
 			box.hidden = false;
@@ -366,7 +416,9 @@ if (found) {
 		$('[data-role="vazio"]').hidden = false;
 		$('[data-role="conteudo"]').hidden = true;
 	} else {
+		$('[data-role="conteudo"]').hidden = false;
 		paintSummary();
 		void resume();
+	}
 	}
 }

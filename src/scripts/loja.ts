@@ -5,7 +5,7 @@
  */
 import { formatPrice, pixPrice, type PaymentRules } from '../lib/catalog';
 import { registrar } from './analytics';
-import { ehEstoque, gravarSacola, lerSacola, type Line } from './sacola';
+import { ehEstoque, gravarSacola, lerSacola, SACOLA_KEY, type Line } from './sacola';
 
 const root = document.querySelector<HTMLElement>('.shop');
 if (root) {
@@ -37,6 +37,7 @@ if (root) {
 	const cartEmpty = $('[data-role="cart-empty"]');
 	const cartFoot = $('[data-role="cart-foot"]');
 	const bar = $<HTMLButtonElement>('[data-role="cart-bar"]');
+	const headerBag = document.querySelector<HTMLButtonElement>('button[data-header-bag]');
 	const lineTpl = $<HTMLTemplateElement>('[data-role="line-template"]');
 	const backdrop = $('[data-role="cart-backdrop"]');
 	const announce = $('[data-role="announce"]');
@@ -68,6 +69,7 @@ if (root) {
 	// name and price go with the line, for the checkout summary (the server re-prices the order)
 	const save = () => void gravarSacola([...cart.values()].map((line) => ({ ...line, title: info(line.id).title, price: info(line.id).price })));
 	const restore = () => {
+		cart.clear();
 		lerSacola().forEach((line) => {
 			if (!cards.has(line.id)) return;
 			const qty = Math.min(line.qty, limit(line.id));
@@ -224,8 +226,9 @@ if (root) {
 		}
 	}
 
-	/* Gaveta no celular, coluna fixa no desktop */
+	/* Bag drawer for all screen sizes. */
 	let drawerOpen = false;
+	let drawerTrigger: HTMLButtonElement | undefined;
 	/**
 	 * Modal drawer: everything outside it (header, the rest of the shop, footer, chat button) becomes inert, so
 	 * keyboard and screen reader focus stay inside. Walks up from the drawer, marking each ancestor's siblings
@@ -261,8 +264,10 @@ if (root) {
 			cartEl.removeAttribute('aria-modal');
 		}
 	};
-	const openDrawer = () => {
-		if (!drawerOpen) registrar('sacola-abrir');
+	const openDrawer = (trigger?: HTMLButtonElement) => {
+		if (drawerOpen) return;
+		registrar('sacola-abrir');
+		drawerTrigger = trigger;
 		drawerOpen = true;
 		syncDrawer();
 		$<HTMLButtonElement>('[data-role="cart-close"]').focus();
@@ -271,49 +276,121 @@ if (root) {
 		if (!drawerOpen) return;
 		drawerOpen = false;
 		syncDrawer();
-		if (!bar.hidden) bar.focus();
+		if (drawerTrigger && !drawerTrigger.hidden) drawerTrigger.focus();
+		else (headerBag ?? bar).focus();
 	};
-	bar.addEventListener('click', openDrawer);
+	bar.addEventListener('click', () => openDrawer(bar));
+	headerBag?.addEventListener('click', () => openDrawer(headerBag));
 	backdrop.addEventListener('click', closeDrawer);
 	$('[data-role="cart-close"]').addEventListener('click', closeDrawer);
 	document.addEventListener('keydown', (event) => {
 		if (event.key === 'Escape') closeDrawer();
 	});
 
-	/* Filtro por categoria e, nas cartas avulsas, por jogo, coleção, condição e idioma */
-	const filterButtons = [...root.querySelectorAll<HTMLButtonElement>('.filter-btn')];
-	const cartaSelects = [...root.querySelectorAll<HTMLSelectElement>('[data-carta-filtro]')];
-	let category = 'all';
-	const applyFilters = () => {
-		const carta = cartaSelects.filter((s) => s.value).map((s) => [s.dataset.cartaFiltro!, s.value] as const);
-		let visible = 0;
-		root.querySelectorAll<HTMLElement>('.product-grid > li').forEach((item) => {
-			// Com filtro de carta ativo, produto que não é carta sai da lista
-			const show =
-				(category === 'all' || item.dataset.category === category) &&
-				carta.every(([campo, valor]) => item.dataset[campo] === valor);
-			item.hidden = !show;
-			if (show) visible += 1;
+	const catalogTools = optional('[data-catalog-tools]');
+	if (catalogTools) {
+		const filterButtons = [...catalogTools.querySelectorAll<HTMLButtonElement>('.filter-btn[data-filter]')];
+		const cardFilters = optional<HTMLDetailsElement>('[data-card-filters]');
+		const selects = [...catalogTools.querySelectorAll<HTMLSelectElement>('[data-carta-filtro]')];
+		const search = $<HTMLInputElement>('[data-product-search]');
+		const clearSearch = $<HTMLButtonElement>('[data-clear-search]');
+		const clear = $<HTMLButtonElement>('[data-clear-filters]');
+		const status = $('#filter-status');
+		const noResults = $('[data-no-results]');
+		const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+		const products = [...root.querySelectorAll<HTMLElement>('.product-grid > li')].map((item) => ({
+			item,
+			title: normalize($('.product-card', item).dataset.title ?? ''),
+		}));
+		let category = 'all';
+
+		const applyFilters = () => {
+			const terms = normalize(search.value.trim()).split(/\s+/);
+			const attributes = selects.flatMap((select) =>
+				select.value ? [[select.dataset.cartaFiltro!, select.value] as const] : [],
+			);
+			let visible = 0;
+			for (const { item, title } of products) {
+				const show =
+					(category === 'all' || item.dataset.category === category) &&
+					attributes.every(([field, value]) => item.dataset[field] === value) &&
+					terms.every((term) => title.includes(term));
+				item.hidden = !show;
+				if (show) visible += 1;
+			}
+			for (const button of filterButtons) {
+				const active = button.dataset.filter === category;
+				button.classList.toggle('is-active', active);
+				button.setAttribute('aria-pressed', String(active));
+			}
+			status.textContent = plural(visible, 'produto encontrado', 'produtos encontrados');
+			noResults.hidden = visible > 0;
+			clearSearch.hidden = search.value.length === 0;
+			clear.hidden = category === 'all' && !search.value.trim() && attributes.length === 0;
+		};
+
+		const restoreFilters = () => {
+			const params = new URLSearchParams(location.search);
+			const requestedCategory = params.get('categoria');
+			category = filterButtons.some((button) => button.dataset.filter === requestedCategory)
+				? requestedCategory!
+				: 'all';
+			search.value = (params.get('q') ?? params.get('busca') ?? '').slice(0, search.maxLength);
+			for (const select of selects) {
+				select.value = params.get(select.dataset.cartaFiltro!) ?? '';
+				if (select.selectedIndex < 0) select.selectedIndex = 0;
+			}
+			if (cardFilters && selects.some((select) => select.value)) cardFilters.open = true;
+			applyFilters();
+		};
+
+		const updateFilters = (method: 'pushState' | 'replaceState') => {
+			const url = new URL(location.href);
+			url.searchParams.delete('busca');
+			const values = [
+				['q', search.value.trim()],
+				['categoria', category === 'all' ? '' : category],
+				...selects.map((select) => [select.dataset.cartaFiltro!, select.value]),
+			];
+			for (const [key, value] of values) {
+				if (value) url.searchParams.set(key, value);
+				else url.searchParams.delete(key);
+			}
+			if (url.href !== location.href) history[method](history.state, '', url);
+			applyFilters();
+		};
+
+		search.addEventListener('input', () => updateFilters('replaceState'));
+		clearSearch.addEventListener('click', () => {
+			search.value = '';
+			search.focus();
+			updateFilters('replaceState');
 		});
-		$('#filter-status').textContent = `Mostrando ${plural(visible, 'produto', 'produtos')}.`;
-	};
-	filterButtons.forEach((button) => {
-		button.addEventListener('click', () => {
-			category = button.dataset.filter ?? 'all';
-			registrar('loja-filtro', { tipo: 'categoria', valor: category });
-			filterButtons.forEach((b) => {
-				b.classList.toggle('is-active', b === button);
-				b.setAttribute('aria-pressed', String(b === button));
+		clear.addEventListener('click', () => {
+			category = 'all';
+			search.value = '';
+			for (const select of selects) select.value = '';
+			search.focus();
+			updateFilters('replaceState');
+		});
+		for (const button of filterButtons) {
+			button.addEventListener('click', () => {
+				category = button.dataset.filter ?? 'all';
+				registrar('loja-filtro', { tipo: 'categoria', valor: category });
+				updateFilters('replaceState');
 			});
-			applyFilters();
-		});
-	});
-	cartaSelects.forEach((select) =>
-		select.addEventListener('change', () => {
-			if (select.value) registrar('loja-filtro', { tipo: select.dataset.cartaFiltro ?? 'carta', valor: select.value });
-			applyFilters();
-		}),
-	);
+		}
+		for (const select of selects) {
+			select.addEventListener('change', () => {
+				if (select.value) registrar('loja-filtro', { tipo: select.dataset.cartaFiltro ?? 'carta', valor: select.value });
+				updateFilters('pushState');
+			});
+		}
+
+		restoreFilters();
+		catalogTools.hidden = false;
+		window.addEventListener('popstate', restoreFilters);
+	}
 
 	/** Redesenha o bloco de preço quando o PDV manda um preço novo. */
 	const paintPrice = (card: HTMLElement) => {
@@ -382,6 +459,11 @@ if (root) {
 
 	restore();
 	render();
+	window.addEventListener('storage', (event) => {
+		if (event.key !== SACOLA_KEY && event.key !== null) return;
+		restore();
+		render();
+	});
 	syncDrawer();
 	// coming from a product page (/loja#sacola): open the bag
 	if (location.hash === '#sacola') openDrawer();

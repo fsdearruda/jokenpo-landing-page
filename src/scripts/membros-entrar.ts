@@ -171,6 +171,12 @@ if (root && step1Form) {
 				return;
 			}
 
+			// Came from the subscription form: a CPF unknown to the store goes back to it as a new customer.
+			const newCustomerUrl = document.querySelector<HTMLElement>('[data-entrar]')?.dataset.newCustomerUrl;
+			if (newCustomerUrl) {
+				location.assign(newCustomerUrl);
+				return;
+			}
 			cpfInput.value = formatCpf(cpfDigits);
 			signupAlert.hidden = true;
 			setFieldError(nameInput, nameError, '');

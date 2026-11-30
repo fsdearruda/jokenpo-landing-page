@@ -4,8 +4,9 @@
  *
  *   pnpm sync:contract            copia do repositório do PDV (PDV_REPO_DIR no .env.local, padrão ../jokenpo-pdv)
  *   pnpm sync:contract --check    confere a cópia com contract.lock.json (roda no `pnpm check`)
- *   pnpm sync:contract --remote   confere a cópia com o `main` do PDV no GitHub (CI; precisa de
- *                                 PDV_CONTRACT_TOKEN com leitura do repositório do PDV)
+ *   pnpm sync:contract --remote   confere a cópia com o PDV no GitHub (CI; precisa de
+ *                                 PDV_CONTRACT_TOKEN com leitura do repositório do PDV). Compares against the PDV
+ *                                 branch in PDV_CONTRACT_REF (default `main`): the site's develop tracks the PDV's develop.
  *
  * Arquivos copiados: src/lib/site-sync.ts → src/lib/pdv/sync.ts e contract-fixtures/ (exemplos de
  * mensagens que os testes leem). Nunca edite a cópia: mude no PDV e rode `pnpm sync:contract`.
@@ -82,6 +83,7 @@ function conferirLocal() {
 }
 
 async function conferirRemoto() {
+	const ref = process.env.PDV_CONTRACT_REF || 'main';
 	const token = process.env.PDV_CONTRACT_TOKEN;
 	if (!token) {
 		console.error('PDV_CONTRACT_TOKEN não definido.');
@@ -95,14 +97,14 @@ async function conferirRemoto() {
 		process.exit(1);
 	}
 	const api = (caminho, accept) =>
-		fetch(`https://api.github.com/repos/${PDV_GITHUB}/contents/${caminho}?ref=main`, { headers: { ...headers, Accept: accept } }).then((r) => {
+		fetch(`https://api.github.com/repos/${PDV_GITHUB}/contents/${caminho}?ref=${encodeURIComponent(ref)}`, { headers: { ...headers, Accept: accept } }).then((r) => {
 			if (r.status === 404) return null;
 			if (!r.ok) throw new Error(`${caminho}: HTTP ${r.status}`);
 			return accept.endsWith('raw') ? r.text() : r.json();
 		});
 	const lista = await api(FIXTURES, 'application/vnd.github+json');
 	if (!lista) {
-		console.error(`${FIXTURES}/ não existe no main do PDV: o contrato novo ainda não entrou lá.`);
+		console.error(`${FIXTURES}/ does not exist on the PDV ${ref} branch: the new contract has not landed there yet.`);
 		process.exit(1);
 	}
 	const diferentes = [];
@@ -111,10 +113,10 @@ async function conferirRemoto() {
 		if (remoto === null || !existsSync(para) || readFileSync(para, 'utf8') !== remoto) diferentes.push(para);
 	}
 	if (diferentes.length) {
-		console.error(`O contrato mudou no PDV (main): ${diferentes.join(', ')}.\nRode \`pnpm sync:contract\` e ajuste o site.`);
+		console.error(`The contract changed on the PDV (${ref}): ${diferentes.join(', ')}.\nRun \`pnpm sync:contract\` and adjust the site.`);
 		process.exit(1);
 	}
-	console.log('Contrato do PDV: igual ao main do PDV.');
+	console.log(`PDV contract: matches the PDV ${ref} branch.`);
 }
 
 if (modo === '--check') conferirLocal();

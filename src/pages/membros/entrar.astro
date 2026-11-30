@@ -11,6 +11,38 @@ Astro.response.headers.set('Referrer-Policy', 'no-referrer');
 
 const token = Astro.url.searchParams.get('t');
 let expirado = false;
+
+// Coming from the subscription form (`?voltar=assinar&plano=N`) or the checkout (`?voltar=finalizar`): remember it in a
+// short cookie so that, once the e-mail link is confirmed in this browser, the visitor goes back there (with the chosen
+// plan) instead of the account page.
+type ReturnTarget = { kind: 'assinar' | 'finalizar'; plan: string | null };
+const RETURN_COOKIE = 'jokenpo_voltar';
+const returnUrl = ({ kind, plan }: ReturnTarget) => (kind === 'finalizar' ? '/loja/finalizar' : `/membros${plan ? `?plano=${plan}` : ''}#assinar`);
+const newCustomerUrl = ({ kind, plan }: ReturnTarget) =>
+	kind === 'finalizar' ? '/loja/finalizar?novo=1' : `/membros?novo=1${plan ? `&plano=${plan}` : ''}#assinar`;
+const parseTarget = (value: string | null | undefined): ReturnTarget | null => {
+	const match = /^(assinar|finalizar)(?::([1-9]))?$/.exec(value ?? '');
+	return match ? { kind: match[1] as ReturnTarget['kind'], plan: match[1] === 'assinar' ? (match[2] ?? null) : null } : null;
+};
+const requestedPlan = Astro.url.searchParams.get('plano');
+const target = parseTarget(
+	`${Astro.url.searchParams.get('voltar') ?? ''}${/^[1-9]$/.test(requestedPlan ?? '') ? `:${requestedPlan}` : ''}`,
+);
+const afterLogin = () => {
+	const saved = parseTarget(Astro.cookies.get(RETURN_COOKIE)?.value);
+	if (!saved) return '/membros/conta';
+	Astro.cookies.delete(RETURN_COOKIE, { path: '/membros' });
+	return returnUrl(saved);
+};
+if (target && !token) {
+	Astro.cookies.set(RETURN_COOKIE, target.plan ? `${target.kind}:${target.plan}` : target.kind, {
+		path: '/membros',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: import.meta.env.PROD,
+		maxAge: 60 * 60,
+	});
+}
 if (token && Astro.request.method === 'POST') {
 	try {
 		const consumed = await consumirLink(token);
@@ -18,19 +50,19 @@ if (token && Astro.request.method === 'POST') {
 			await applyVerifiedLoginMeta(consumed.email, consumed.meta);
 			const sessao = await abrirSessao(consumed.email);
 			Astro.cookies.set(COOKIE_SESSAO, sessao.valor, opcoesDoCookie(sessao.expira));
-			return Astro.redirect('/membros/conta', 303);
+			return Astro.redirect(afterLogin(), 303);
 		}
 		expirado = true;
 	} catch {
 		expirado = true;
 	}
 } else if (!token && (await sessaoDoCookie(Astro.cookies.get(COOKIE_SESSAO)?.value).catch(() => null))) {
-	return Astro.redirect('/membros/conta', 303);
+	return Astro.redirect(target ? returnUrl(target) : '/membros/conta', 303);
 }
 ---
 
 <BaseLayout title="Entrar | Jokenpo" description="Entre na sua conta da Jokenpo com seu e-mail ou CPF cadastrado na loja." path="/membros/entrar" robots="noindex, nofollow">
-	<div class="entrar" data-entrar>
+	<div class="entrar" data-entrar data-new-customer-url={target ? newCustomerUrl(target) : undefined}>
 		{
 			expirado ? (
 				<div class="form-panel painel">
@@ -47,8 +79,22 @@ if (token && Astro.request.method === 'POST') {
 			) : (
 				<>
 					<form class="form-panel painel" data-role="form" novalidate>
-						<h1>Entrar na sua conta</h1>
-						<p>Informe seu e-mail ou CPF para receber um link de acesso.</p>
+						{target?.kind === 'assinar' ? (
+							<>
+								<h1>Entre para assinar</h1>
+								<p>Informe o e-mail ou CPF do seu cadastro na loja. Enviamos um link de acesso e você volta para a assinatura.</p>
+							</>
+						) : target?.kind === 'finalizar' ? (
+							<>
+								<h1>Entre para finalizar a compra</h1>
+								<p>Informe o e-mail ou CPF do seu cadastro na loja. Enviamos um link de acesso e você volta para o seu pedido.</p>
+							</>
+						) : (
+							<>
+								<h1>Entrar na sua conta</h1>
+								<p>Informe seu e-mail ou CPF para receber um link de acesso.</p>
+							</>
+						)}
 						<p class="form-alert" data-role="erro" role="alert" tabindex="-1" hidden />
 						<div class="form-field">
 							<label for="e-identificador">E-mail ou CPF</label>
@@ -67,9 +113,15 @@ if (token && Astro.request.method === 'POST') {
 							<p class="form-error" id="e-identificador-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar</button>
-						<p class="form-help">
-							Quer conhecer os planos? <a href="/membros">Ver assinatura</a>
-						</p>
+						{target ? (
+							<p class="form-help">
+								Primeira vez na Jokenpo? <a href={newCustomerUrl(target)}>{target.kind === 'finalizar' ? 'Comprar sem cadastro' : 'Assinar sem cadastro'}</a>
+							</p>
+						) : (
+							<p class="form-help">
+								Quer conhecer os planos? <a href="/membros">Ver assinatura</a>
+							</p>
+						)}
 					</form>
 
 					<form class="form-panel painel" data-role="completar" novalidate hidden>
@@ -157,7 +209,7 @@ if (token && Astro.request.method === 'POST') {
 	.entrar {
 		max-width: 30rem;
 		margin-inline: auto;
-		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
 	}
 
 	.painel {

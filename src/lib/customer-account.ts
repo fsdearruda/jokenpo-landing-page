@@ -161,3 +161,25 @@ export async function customerFromSession(session: Sessao): Promise<CustomerSess
 		LIMIT 1`;
 	return row ? { id: row.id, firstName: row.first_name, email: row.email } : null;
 }
+
+export type SignedInSubscriber = { email: string; firstName: string };
+
+/** The visitor behind a full (e-mail verified) session; null without a session or for a limited sign-up session. */
+export async function signedInSubscriber(session: Sessao | null): Promise<SignedInSubscriber | null> {
+	if (!session || session.membroId) return null;
+	const customer = await customerFromSession(session);
+	if (customer) return { email: session.email, firstName: customer.firstName };
+	const [member] = await sql()<{ nome: string }[]>`
+		SELECT nome FROM membro WHERE email <> '' AND lower(email) = ${session.email} ORDER BY criado_em DESC LIMIT 1`;
+	return { email: session.email, firstName: (member?.nome ?? '').trim().split(/\s+/)[0] ?? '' };
+}
+
+/**
+ * A signed-in visitor subscribes with the CPF of their own store account, so the PDV links the subscription to it.
+ * True when the e-mail has no store account yet (nothing to conflict with).
+ */
+export async function cpfMatchesAccount(email: string, cpf: string): Promise<boolean> {
+	const [row] = await sql()<{ cpf_hash: string }[]>`
+		SELECT cpf_hash FROM pdv_customer WHERE email IS NOT NULL AND lower(email) = ${email} LIMIT 1`;
+	return !row || row.cpf_hash === hashCpf(cpf);
+}
