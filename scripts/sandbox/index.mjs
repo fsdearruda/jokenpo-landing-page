@@ -10,14 +10,17 @@
  * Ports: site 4321, database 55432, fake Mercado Pago 55433 (override with SANDBOX_SITE_PORT, SANDBOX_DB_PORT,
  * SANDBOX_MP_PORT).
  *
- *   pnpm sandbox --pdv
+ *   pnpm sandbox:pdv   (= pnpm sandbox --pdv)
  *
- * Same, but with the real PDV (run locally, against its own copy of the database) in place of the fake store PC,
- * and a persistent local Postgres for the site, so both keep their sync state between runs. Reads
- * `.env.sandbox.local`: SANDBOX_DATABASE_URL (a local database, never Neon) and SANDBOX_PDV_TOKEN (32+ characters,
- * the same value as SITE_SYNC_TOKEN in the PDV's .env, with SITE_SYNC_URL pointing at this site).
+ * Same, but also starts the real PDV (`npm run dev` in its repository, against its own local database) in place of
+ * the fake store PC, and uses a persistent local Postgres for the site, so both keep their sync state between runs.
+ * Reads `.env.sandbox.local`: SANDBOX_DATABASE_URL (a local database, never Neon), SANDBOX_PDV_TOKEN (32+
+ * characters) and SANDBOX_PDV_DIR (default ../jokenpo-pdv). The PDV gets the site URL and token from here, and its
+ * Mercado Pago, NF-e search and backup task are switched off; its .env must point at a local database.
  */
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
@@ -33,6 +36,8 @@ const withPdv = process.argv.includes('--pdv');
 
 let token = 'sandbox-token-'.padEnd(48, 'x');
 let databaseUrl;
+let pdvDir;
+let pdv;
 let db;
 let dbServer;
 if (withPdv) {
@@ -46,6 +51,13 @@ if (withPdv) {
 	const host = URL.canParse(databaseUrl) ? new URL(databaseUrl).hostname : '';
 	if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) {
 		console.error('pnpm sandbox --pdv: set SANDBOX_DATABASE_URL in .env.sandbox.local to a local Postgres database.');
+		process.exit(1);
+	}
+	pdvDir = resolve(process.env.SANDBOX_PDV_DIR ?? '../jokenpo-pdv');
+	const pdvEnvFile = join(pdvDir, '.env');
+	const pdvDb = existsSync(pdvEnvFile) ? (readFileSync(pdvEnvFile, 'utf8').match(/^DATABASE_URL="?([^"\n]+)/m)?.[1] ?? '') : '';
+	if (!['localhost', '127.0.0.1', '[::1]'].includes(URL.canParse(pdvDb) ? new URL(pdvDb).hostname : '')) {
+		console.error(`pnpm sandbox --pdv: ${pdvEnvFile} must exist with DATABASE_URL on a local database (set SANDBOX_PDV_DIR).`);
 		process.exit(1);
 	}
 	if (token.length < 32) {
@@ -99,6 +111,13 @@ const stop = async () => {
 	astro.kill('SIGINT');
 	// When run by an agent (no terminal), astro dev detaches into the background: stop that one too
 	await new Promise((resolve) => spawn('pnpm', ['exec', 'astro', 'dev', 'stop'], { stdio: 'ignore' }).on('exit', resolve));
+	if (pdv) {
+		try {
+			process.kill(-pdv.pid, 'SIGINT'); // the whole group: npm, next and its workers
+		} catch {
+			/* already gone */
+		}
+	}
 	mp.close();
 	await dbServer?.stop().catch(() => {});
 	await db?.close().catch(() => {});
@@ -119,14 +138,36 @@ for (let i = 0; ; i++) {
 	await new Promise((r) => setTimeout(r, 500));
 }
 if (withPdv) {
+	const pdvPort = Number(process.env.SANDBOX_PDV_PORT ?? 3000);
+	// Process env wins over the PDV's .env in Next: sync only to this site, nothing else real
+	const pdvEnv = {
+		...process.env,
+		PORT: String(pdvPort),
+		SITE_SYNC_URL: siteUrl,
+		SITE_SYNC_TOKEN: token,
+		SITE_SYNC_ATIVO: 'true',
+		MP_ACCESS_TOKEN: '',
+		MP_TERMINAL_ID: '',
+		NFE_AMBIENTE: '2',
+		NFE_BUSCA_AUTOMATICA: 'false',
+		BACKUP_AO_FECHAR_CAIXA: 'false',
+	};
+	pdv = spawn('npm', ['run', 'dev'], { cwd: pdvDir, env: pdvEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+	const pdvLog = say('pdv');
+	for (const stream of [pdv.stdout, pdv.stderr]) {
+		stream.on('data', (chunk) => String(chunk).split('\n').filter((line) => line.trim()).forEach((line) => pdvLog(line)));
+	}
+	pdv.on('exit', (code) => {
+		if (!stopping) pdvLog(`stopped (exit ${code})`);
+	});
 	console.log(`
-\x1b[1mSandbox ready, waiting for the local PDV\x1b[0m
-  Shop:            ${siteUrl}/loja   (empty until the PDV sends its first stock)
+\x1b[1mSandbox ready with the local PDV\x1b[0m
+  PDV:             http://localhost:${pdvPort}   (${pdvDir})
+  Shop:            ${siteUrl}/loja   (filled by the PDV's first sync, a few seconds after it starts)
   Membership:      ${siteUrl}/membros
   Pay a Pix:       http://127.0.0.1:${mpPort}/_pay   (the fake Mercado Pago)
-  PDV .env:        SITE_SYNC_URL="${siteUrl}" and SITE_SYNC_TOKEN = SANDBOX_PDV_TOKEN, then npm run dev in the PDV
   Emails are printed in the site log: pnpm exec astro dev logs | grep -A8 "sandbox mail"
-  Ctrl+C stops everything; the site database keeps its data.
+  Ctrl+C stops everything; both databases keep their data.
 `);
 } else {
 	const store = fakeStorePc({ siteUrl, token, log: say('store pc') });
