@@ -1,6 +1,7 @@
 ---
 import { Image } from 'astro:assets';
 import { site as siteData } from '../lib/content';
+import BlipChatWidget from './BlipChatWidget.astro';
 
 const { location, contact } = siteData;
 ---
@@ -32,6 +33,7 @@ const { location, contact } = siteData;
 		<li><a data-umami-event="comunidade" data-umami-event-local="rodape" href={contact.communityWhatsapp} target="_blank" rel="noopener noreferrer">WhatsApp</a></li>
 		<li><a data-umami-event="instagram" data-umami-event-local="rodape" href={contact.instagram} target="_blank" rel="noopener noreferrer">Instagram</a></li>
 		<li><a data-umami-event="email" data-umami-event-local="rodape" href={`mailto:${contact.email}`}>E-mail</a></li>
+		<BlipChatWidget />
 	</ul>
 </footer>
 
