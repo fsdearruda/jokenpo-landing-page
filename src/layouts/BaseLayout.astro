@@ -3,6 +3,7 @@ import { SITE_URL } from '../lib/site-url';
 import { site as siteData } from '../lib/content';
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
+import TabBar from '../components/TabBar.astro';
 import archivoBlackLatinWoff2 from '@fontsource/archivo-black/files/archivo-black-latin-400-normal.woff2?url';
 import poppinsSemiBoldLatinWoff2 from '@fontsource/poppins/files/poppins-latin-600-normal.woff2?url';
 import poppinsBoldLatinWoff2 from '@fontsource/poppins/files/poppins-latin-700-normal.woff2?url';
@@ -345,6 +346,7 @@ function jsonForScript(value: unknown) {
 			</main>
 			<Footer />
 		</div>
+		<TabBar />
 		<Analytics />
 	</body>
 </html>
@@ -368,6 +370,12 @@ function jsonForScript(value: unknown) {
 	}
 	.skip-link:focus-visible {
 		transform: translateY(0);
+	}
+	/* Phones: room under the page for the bottom tabs (src/components/TabBar.astro) */
+	@media (max-width: 900px) {
+		.site-shell:has(~ :global(.tab-bar)) {
+			padding-block-end: calc(4.25rem + env(safe-area-inset-bottom));
+		}
 	}
 	.site-shell {
 		min-height: 100vh;

@@ -1,0 +1,168 @@
+---
+import { site } from '../lib/content';
+import Icon from './Icon.astro';
+
+/**
+ * Phones and small tablets (<= 900px): app-style bottom tabs. They take over the header's shop link and bag button,
+ * which hide at that width. Hidden on the checkout pages, where paying is the only thing to do.
+ * The bag tab is a `data-header-bag` control: the header keeps its count and, on /loja, it opens the bag drawer.
+ */
+const path = Astro.url.pathname.replace(/\/$/, '') || '/';
+const shopEnabled = site.shop.enabled;
+const isCheckout = path === '/loja/finalizar' || path === '/membros/assinar';
+const isShop = path === '/loja';
+const isAccount = path === '/membros/conta' || path === '/membros/entrar';
+const current = (active: boolean) => (active ? 'page' : undefined);
+---
+
+{
+	!isCheckout && (
+		<nav class="tab-bar" aria-label="Atalhos">
+			<a href="/" aria-current={current(path === '/')}>
+				<Icon name="lucide:house" size={22} />
+				<span>Início</span>
+			</a>
+			{shopEnabled ? (
+				<a href="/loja" aria-current={current(path.startsWith('/loja'))}>
+					<Icon name="lucide:store" size={22} />
+					<span>Loja</span>
+				</a>
+			) : (
+				<a href="/#agenda">
+					<Icon name="lucide:calendar" size={22} />
+					<span>Agenda</span>
+				</a>
+			)}
+			<a href="/membros" aria-current={current(path === '/membros')}>
+				<Icon name="lucide:ticket" size={22} />
+				<span>Assinatura</span>
+			</a>
+			{shopEnabled &&
+				(isShop ? (
+					<button type="button" data-header-bag aria-label="Sacola, 0 itens" aria-controls="sacola" aria-haspopup="dialog">
+						<span class="tab-icon">
+							<Icon name="lucide:shopping-bag" size={22} />
+							<span class="tab-count" data-bag-count aria-hidden="true" hidden />
+						</span>
+						<span aria-hidden="true">Sacola</span>
+					</button>
+				) : (
+					<a href="/loja#sacola" data-header-bag aria-label="Sacola, 0 itens">
+						<span class="tab-icon">
+							<Icon name="lucide:shopping-bag" size={22} />
+							<span class="tab-count" data-bag-count aria-hidden="true" hidden />
+						</span>
+						<span aria-hidden="true">Sacola</span>
+					</a>
+				))}
+			<a href="/membros/conta" aria-current={current(isAccount)}>
+				<Icon name="lucide:user-round" size={22} />
+				<span>Conta</span>
+			</a>
+		</nav>
+	)
+}
+
+<style>
+	.tab-bar {
+		display: none;
+	}
+
+	@media (max-width: 900px) {
+		.tab-bar {
+			position: fixed;
+			inset-inline: 0;
+			inset-block-end: 0;
+			z-index: 25;
+			display: grid;
+			grid-auto-columns: 1fr;
+			grid-auto-flow: column;
+			padding: 0.375rem 0.25rem max(0.375rem, env(safe-area-inset-bottom));
+			border-block-start: 2px solid var(--ink-3);
+			background: var(--ink);
+		}
+
+		.tab-bar > :is(a, button) {
+			position: relative;
+			display: grid;
+			justify-items: center;
+			align-content: center;
+			gap: 0.125rem;
+			min-block-size: 3.25rem;
+			padding: 0.25rem 0;
+			border: 0;
+			border-radius: 0.75rem;
+			background: none;
+			color: var(--mist);
+			font: 600 0.75rem/1.1 var(--font-body);
+			text-decoration: none;
+			cursor: pointer;
+			-webkit-tap-highlight-color: transparent;
+		}
+
+		.tab-bar > [aria-current='page'] {
+			color: var(--yellow);
+		}
+
+		/* The current tab is marked by more than colour: a bar over its icon */
+		.tab-bar > [aria-current='page']::before {
+			content: '';
+			position: absolute;
+			inset-block-start: -0.4375rem;
+			inset-inline-start: 50%;
+			inline-size: 1.75rem;
+			block-size: 3px;
+			border-radius: var(--radius-pill);
+			background: var(--yellow);
+			transform: translateX(-50%);
+		}
+
+		.tab-bar > :is(a, button):focus-visible {
+			outline: 3px solid var(--yellow);
+			outline-offset: -3px;
+		}
+
+		@media (hover: hover) {
+			.tab-bar > :is(a, button):hover {
+				color: var(--white);
+			}
+		}
+
+		.tab-icon {
+			position: relative;
+			display: inline-grid;
+		}
+
+		.tab-count {
+			position: absolute;
+			inset-block-start: -0.375rem;
+			inset-inline-end: -0.625rem;
+			display: grid;
+			place-items: center;
+			box-sizing: border-box;
+			min-inline-size: 1.125rem;
+			block-size: 1.125rem;
+			padding-inline: 0.25rem;
+			border: 2px solid var(--ink);
+			border-radius: var(--radius-pill);
+			background: var(--yellow);
+			color: var(--ink);
+			font: 700 0.75rem/1 var(--font-body);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.tab-count[hidden] {
+			display: none;
+		}
+	}
+
+	@media (forced-colors: active) {
+		.tab-bar {
+			border-block-start-color: CanvasText;
+		}
+
+		.tab-bar > [aria-current='page'] {
+			text-decoration: underline;
+		}
+	}
+</style>

@@ -66,14 +66,19 @@ const shopEnabled = site.shop.enabled;
 <script>
 	import { BAG_CHANGE_EVENT, lerSacola, SACOLA_KEY } from '../scripts/sacola';
 
-	const bag = document.querySelector<HTMLElement>('[data-header-bag]');
-	const bagCount = bag?.querySelector<HTMLElement>('[data-bag-count]');
-	if (bag && bagCount) {
+	// Every bag control: the header's and the bottom tab's (src/components/TabBar.astro)
+	const bags = [...document.querySelectorAll<HTMLElement>('[data-header-bag]')];
+	if (bags.length) {
 		const syncBagCount = () => {
 			const count = lerSacola().reduce((total, line) => total + line.qty, 0);
-			bagCount.textContent = String(count);
-			bagCount.hidden = count === 0;
-			bag.setAttribute('aria-label', `Sacola, ${count} ${count === 1 ? 'item' : 'itens'}`);
+			for (const bag of bags) {
+				const bagCount = bag.querySelector<HTMLElement>('[data-bag-count]');
+				if (bagCount) {
+					bagCount.textContent = String(count);
+					bagCount.hidden = count === 0;
+				}
+				bag.setAttribute('aria-label', `Sacola, ${count} ${count === 1 ? 'item' : 'itens'}`);
+			}
 		};
 		syncBagCount();
 		window.addEventListener(BAG_CHANGE_EVENT, syncBagCount);
@@ -405,6 +410,12 @@ const shopEnabled = site.shop.enabled;
 
 	/* Mobile dropdown menu (<= 900px) */
 	@media (max-width: 900px) {
+		/* the bottom tabs carry the shop and the bag at this width */
+		.shop-link,
+		.header-bag {
+			display: none;
+		}
+
 		.site-header-inner {
 			padding: 0.625rem 1rem;
 		}

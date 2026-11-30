@@ -37,7 +37,8 @@ if (root) {
 	const cartEmpty = $('[data-role="cart-empty"]');
 	const cartFoot = $('[data-role="cart-foot"]');
 	const bar = $<HTMLButtonElement>('[data-role="cart-bar"]');
-	const headerBag = document.querySelector<HTMLButtonElement>('button[data-header-bag]');
+	// The header's bag button and the bottom tab's (phones): either opens the drawer
+	const bagButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-header-bag]')];
 	const lineTpl = $<HTMLTemplateElement>('[data-role="line-template"]');
 	const backdrop = $('[data-role="cart-backdrop"]');
 	const announce = $('[data-role="announce"]');
@@ -276,11 +277,12 @@ if (root) {
 		if (!drawerOpen) return;
 		drawerOpen = false;
 		syncDrawer();
-		if (drawerTrigger && !drawerTrigger.hidden) drawerTrigger.focus();
-		else (headerBag ?? bar).focus();
+		// back to whatever opened it, if it is still on screen
+		if (drawerTrigger && drawerTrigger.getClientRects().length) drawerTrigger.focus();
+		else (bagButtons.find((b) => b.getClientRects().length) ?? bar).focus();
 	};
 	bar.addEventListener('click', () => openDrawer(bar));
-	headerBag?.addEventListener('click', () => openDrawer(headerBag));
+	bagButtons.forEach((button) => button.addEventListener('click', () => openDrawer(button)));
 	backdrop.addEventListener('click', closeDrawer);
 	$('[data-role="cart-close"]').addEventListener('click', closeDrawer);
 	document.addEventListener('keydown', (event) => {

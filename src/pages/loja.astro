@@ -716,6 +716,13 @@ const jsonLd = [
 				font-variant-numeric: tabular-nums;
 		}
 
+		/* Phones: above the bottom tabs (src/components/TabBar.astro) */
+		@media (max-width: 900px) {
+			:global(body:has(.tab-bar)) .cart-bar:not([hidden]) {
+				bottom: calc(4.25rem + env(safe-area-inset-bottom) + 0.75rem);
+			}
+		}
+
 		/* From tablet width the bar is centred, with the same clearance on both sides as the chat button needs */
 		@media (min-width: 640px) {
 			.cart-bar:not([hidden]) {
