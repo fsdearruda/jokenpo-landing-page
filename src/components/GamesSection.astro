@@ -1,5 +1,5 @@
 ---
-import { Image } from 'astro:assets';
+import { getImage, Image } from 'astro:assets';
 import { site as siteData } from '../lib/content';
 import SectionHeading from './SectionHeading.astro';
 import ArrowIcon from './ArrowIcon.astro';
@@ -11,17 +11,23 @@ const assetGlob = import.meta.glob<{ default: ImageMetadata }>('../assets/games/
 });
 
 const dynamicImageMap: Record<string, ImageMetadata> = {};
+const bundledAssetUrls: Record<string, string> = {};
 for (const [filePath, mod] of Object.entries(assetGlob)) {
 	const filename = filePath.split('/').pop();
 	if (filename && mod.default) {
 		dynamicImageMap[filename] = mod.default;
 		dynamicImageMap[`/uploads/${filename}`] = mod.default;
+		const opt = await getImage({ src: mod.default, width: 280, format: 'webp', quality: 80 });
+		bundledAssetUrls[filename] = opt.src;
 	}
 }
 
 const passes = siteData.boardgamePasses;
 // Nome e preço da categoria vêm só da tabela do Passe da Tarde (editada no CMS)
 const categoryLookup = new Map(passes.afternoon.tiers.map((tier) => [tier.id, tier]));
+const categoryTierPayload = Object.fromEntries(
+	passes.afternoon.tiers.map((tier) => [tier.id, { name: tier.name, price: tier.price }]),
+);
 
 const games = siteData.boardgames.map((game) => {
 	const tier = categoryLookup.get(game.category);
@@ -118,7 +124,13 @@ const counts = {
 	</div>
 
 	<!-- Games Catalog Showcase -->
-	<div class="catalog-section" id="acervo" aria-labelledby="catalog-title">
+	<div
+		class="catalog-section"
+		id="acervo"
+		aria-labelledby="catalog-title"
+		data-game-assets={JSON.stringify(bundledAssetUrls)}
+		data-category-tiers={JSON.stringify(categoryTierPayload)}
+	>
 		<div class="catalog-header">
 			<div class="catalog-title-block">
 				<p class="eyebrow yellow-text">ACERVO DA LOJA</p>
@@ -220,12 +232,13 @@ const counts = {
 	let currentFilter = 'all';
 
 	const filterButtons = document.querySelectorAll<HTMLButtonElement>('.filter-btn');
-	const gameCards = Array.from(document.querySelectorAll<HTMLElement>('.game-card'));
+	let gameCards = Array.from(document.querySelectorAll<HTMLElement>('.game-card'));
 	const filterStatus = document.getElementById('filter-status');
 	const expandActions = document.getElementById('expand-actions');
 	const expandBtn = document.getElementById('expand-games-btn');
 	const expandBtnText = document.getElementById('expand-btn-text');
 	const catalogSection = document.getElementById('acervo');
+	const gamesGrid = document.getElementById('games-grid');
 
 	function getInitialLimit(): number {
 		if (window.matchMedia('(max-width: 800px)').matches) {
@@ -368,6 +381,130 @@ const counts = {
 	});
 
 	updateDisplay(undefined, false);
+
+	type PdvBoardgame = {
+		id: string;
+		name: string;
+		category: 'leves' | 'medios' | 'grandes';
+		players: string;
+		tag: string;
+		publisher: string;
+		image: string | null;
+		status: 'DISPONIVEL' | 'EM_USO' | 'RESERVADO' | 'MANUTENCAO';
+	};
+
+	const STATUS_LABELS: Record<PdvBoardgame['status'], string> = {
+		DISPONIVEL: 'Disponível',
+		EM_USO: 'Em uso agora',
+		RESERVADO: 'Reservado',
+		MANUTENCAO: 'Em manutenção',
+	};
+
+	async function hydratePdvBoardgames() {
+		if (!catalogSection || !gamesGrid) return;
+		try {
+			const response = await fetch('/api/pdv/boardgames', { headers: { accept: 'application/json' } });
+			if (!response.ok) return;
+			const data = (await response.json()) as { source?: string; games?: PdvBoardgame[] };
+			if (data.source !== 'pdv' || !Array.isArray(data.games) || data.games.length === 0) return;
+
+			const assets = JSON.parse(catalogSection.dataset.gameAssets || '{}') as Record<string, string>;
+			const tiers = JSON.parse(catalogSection.dataset.categoryTiers || '{}') as Record<string, { name: string; price: string }>;
+			const scopeAttr = [...gamesGrid.attributes].find((a) => a.name.startsWith('data-astro-cid-'))?.name;
+
+			const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] => {
+				const node = document.createElement(tag);
+				if (className) node.className = className;
+				if (scopeAttr) node.setAttribute(scopeAttr, '');
+				return node;
+			};
+
+			const nodes: HTMLElement[] = data.games.map((game) => {
+				const tier = tiers[game.category];
+				const card = el('article', `game-card category-${game.category}`);
+				card.dataset.category = game.category;
+
+				const coverWrap = el('div', 'game-cover-wrap');
+				const resolvedSrc = game.image
+					? game.image.startsWith('https://') || game.image.startsWith('/')
+						? game.image
+						: assets[game.image] || `/uploads/${game.image}`
+					: null;
+
+				if (resolvedSrc) {
+					const img = el('img', 'game-cover');
+					img.src = resolvedSrc;
+					img.alt = `Capa da caixa do jogo ${game.name}`;
+					img.width = 280;
+					img.height = 280;
+					img.loading = 'lazy';
+					img.decoding = 'async';
+					coverWrap.appendChild(img);
+				} else {
+					const placeholder = el('span', 'game-cover-placeholder');
+					placeholder.textContent = game.name.slice(0, 2).toUpperCase();
+					coverWrap.appendChild(placeholder);
+				}
+
+				const badge = el('span', `game-badge ${game.category}`);
+				badge.textContent = tier ? `${tier.name} · ${tier.price}/h` : game.category;
+				coverWrap.appendChild(badge);
+				card.appendChild(coverWrap);
+
+				const details = el('div', 'game-details');
+				const pub = el('span', 'game-publisher');
+				pub.textContent = game.publisher;
+				details.appendChild(pub);
+
+				const title = el('h4', 'game-name');
+				title.textContent = game.name;
+				details.appendChild(title);
+
+				const statusLine = el('p', `game-status status-${game.status}`);
+				const statusDot = el('span', 'status-dot');
+				statusDot.setAttribute('aria-hidden', 'true');
+				const statusText = el('span');
+				statusText.textContent = STATUS_LABELS[game.status] ?? 'Disponível';
+				statusLine.append(statusDot, statusText);
+				details.appendChild(statusLine);
+
+				const meta = el('p', 'game-meta');
+				const players = el('span', 'game-players');
+				players.textContent = game.players;
+				const dot = el('span', 'meta-dot');
+				dot.setAttribute('aria-hidden', 'true');
+				dot.textContent = '·';
+				const tagText = el('span', `game-tag-text ${game.category}`);
+				tagText.textContent = game.tag;
+				meta.append(players, dot, tagText);
+				details.appendChild(meta);
+
+				card.appendChild(details);
+				return card;
+			});
+
+			gamesGrid.replaceChildren(...nodes);
+			gameCards = nodes;
+
+			const counts = {
+				all: data.games.length,
+				leves: data.games.filter((g) => g.category === 'leves').length,
+				medios: data.games.filter((g) => g.category === 'medios').length,
+				grandes: data.games.filter((g) => g.category === 'grandes').length,
+			};
+			filterBtnList.forEach((btn) => {
+				const key = (btn.dataset.filter || 'all') as keyof typeof counts;
+				const countBadge = btn.querySelector('.badge-count');
+				if (countBadge && key in counts) countBadge.textContent = `(${counts[key]})`;
+			});
+
+			updateDisplay(undefined, false);
+		} catch {
+			/* Keep static fallback shelf on network or parse error */
+		}
+	}
+
+	void hydratePdvBoardgames();
 </script>
 
 <style>
@@ -898,6 +1035,84 @@ const counts = {
 		margin: 0;
 		color: var(--white);
 		line-height: 1.12;
+	}
+
+	.game-cover-placeholder {
+		display: grid;
+		place-items: center;
+		inline-size: 5rem;
+		block-size: 5rem;
+		border: 2px solid var(--ink);
+		border-radius: 14px;
+		background: var(--yellow);
+		color: var(--ink);
+		font-family: var(--font-display);
+		font-size: 1.75rem;
+	}
+
+	.game-status {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		inline-size: max-content;
+		margin: 0.25rem 0 0;
+		padding: 0.2rem 0.625rem;
+		border: 1px solid var(--ink-3);
+		border-radius: var(--radius-pill);
+		background: var(--ink);
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.03em;
+		line-height: 1.2;
+	}
+
+	.status-dot {
+		inline-size: 0.5rem;
+		block-size: 0.5rem;
+		border-radius: 50%;
+		flex: none;
+	}
+
+	.game-status.status-DISPONIVEL {
+		color: var(--cyan);
+		border-color: var(--cyan);
+	}
+	.game-status.status-DISPONIVEL .status-dot {
+		background: var(--cyan);
+	}
+
+	.game-status.status-EM_USO {
+		color: var(--yellow);
+		border-color: var(--yellow);
+	}
+	.game-status.status-EM_USO .status-dot {
+		background: var(--yellow);
+	}
+
+	.game-status.status-RESERVADO {
+		color: var(--pink);
+		border-color: var(--pink);
+	}
+	.game-status.status-RESERVADO .status-dot {
+		background: var(--pink);
+	}
+
+	.game-status.status-MANUTENCAO {
+		color: var(--mist);
+		border-color: var(--ink-3);
+	}
+	.game-status.status-MANUTENCAO .status-dot {
+		background: var(--mist);
+	}
+
+	@media (forced-colors: active) {
+		.game-status {
+			border-color: CanvasText;
+			color: CanvasText;
+		}
+		.status-dot {
+			background: CanvasText;
+		}
 	}
 
 	.game-meta {

@@ -364,16 +364,18 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 		const geradoEm = new Date(envio.geradoEm); // só informativo
 
 		const json = (v: unknown) => (v ? (tx.json(v as postgres.JSONValue) as unknown as string) : null);
-		await tx`
-			INSERT INTO pdv_produto ${tx(envio.itens.map((i) => ({
-				produto_id: i.produtoId, sku: i.sku, nome: i.nome, categoria: i.categoria, grupo: i.grupo,
-				preco_centavos: i.precoCentavos, disponivel: i.disponivel, visivel: i.noCatalogo, atualizado_em: i.atualizadoEm,
-				componentes: json(i.componentes),
-			})))}
-			ON CONFLICT (produto_id) DO UPDATE SET
-				sku = excluded.sku, nome = excluded.nome, categoria = excluded.categoria, grupo = excluded.grupo,
-				preco_centavos = excluded.preco_centavos, disponivel = excluded.disponivel, visivel = excluded.visivel,
-				atualizado_em = excluded.atualizado_em, componentes = excluded.componentes, recebido_em = now()`;
+		if (envio.itens.length) {
+			await tx`
+				INSERT INTO pdv_produto ${tx(envio.itens.map((i) => ({
+					produto_id: i.produtoId, sku: i.sku, nome: i.nome, categoria: i.categoria, grupo: i.grupo,
+					preco_centavos: i.precoCentavos, disponivel: i.disponivel, visivel: i.noCatalogo, atualizado_em: i.atualizadoEm,
+					componentes: json(i.componentes),
+				})))}
+				ON CONFLICT (produto_id) DO UPDATE SET
+					sku = excluded.sku, nome = excluded.nome, categoria = excluded.categoria, grupo = excluded.grupo,
+					preco_centavos = excluded.preco_centavos, disponivel = excluded.disponivel, visivel = excluded.visivel,
+					atualizado_em = excluded.atualizado_em, componentes = excluded.componentes, recebido_em = now()`;
+		}
 
 		// Campos opcionais: presentes gravam (promocao null limpa o selo); ausentes (PDV antigo) mantêm o que estava salvo
 		const comPromocao = envio.itens.filter((i) => i.promocao !== undefined).map((i) => ({ produto_id: i.produtoId, promocao: i.promocao ?? null }));
@@ -417,6 +419,64 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 					FROM jsonb_to_recordset(${json(saldos)}::jsonb) AS v(id uuid, saldo jsonb)
 					WHERE m.id = v.id`;
 			}
+		}
+		if (envio.boardgames !== undefined) {
+			if (envio.boardgames.length) {
+				await tx`
+					INSERT INTO pdv_boardgame ${tx(envio.boardgames.map((b) => ({
+						id: b.id, slug: b.slug, name: b.name, category: b.category, players: b.players, tag: b.tag,
+						publisher: b.publisher, image_url: b.imageUrl, status: b.status, visible_on_site: b.visibleOnSite, sort_order: b.sortOrder,
+					})))}
+					ON CONFLICT (id) DO UPDATE SET
+						slug = excluded.slug, name = excluded.name, category = excluded.category, players = excluded.players,
+						tag = excluded.tag, publisher = excluded.publisher, image_url = excluded.image_url,
+						status = excluded.status, visible_on_site = excluded.visible_on_site, sort_order = excluded.sort_order,
+						updated_at = now()`;
+				await tx`UPDATE pdv_boardgame SET visible_on_site = false, updated_at = now() WHERE visible_on_site AND NOT (id = ANY(${envio.boardgames.map((b) => b.id)}))`;
+			} else {
+				await tx`UPDATE pdv_boardgame SET visible_on_site = false, updated_at = now() WHERE visible_on_site`;
+			}
+		}
+		if (envio.tables !== undefined) {
+			if (envio.tables.length) {
+				await tx`
+					INSERT INTO pdv_table ${tx(envio.tables.map((t) => ({ id: t.id, name: t.name, capacity: t.capacity, active: t.active })))}
+					ON CONFLICT (id) DO UPDATE SET name = excluded.name, capacity = excluded.capacity, active = excluded.active, updated_at = now()`;
+				await tx`UPDATE pdv_table SET active = false, updated_at = now() WHERE active AND NOT (id = ANY(${envio.tables.map((t) => t.id)}))`;
+			} else {
+				await tx`UPDATE pdv_table SET active = false, updated_at = now() WHERE active`;
+			}
+		}
+		if (envio.customers !== undefined) {
+			const incomingHashes = new Set(envio.customers.map((c) => c.cpfHash));
+			const pendingSignups = await tx<{ id: string; cpf_hash: string; first_name: string; email: string | null; phone_last4: string | null; has_phone: boolean }[]>`
+				SELECT id, cpf_hash, first_name, email, phone_last4, has_phone FROM pdv_customer WHERE id LIKE 'site-%'`;
+			const localEmails = new Map(
+				(await tx<{ cpf_hash: string; email: string }[]>`SELECT cpf_hash, email FROM pdv_customer WHERE email IS NOT NULL`).map((r) => [r.cpf_hash, r.email]),
+			);
+			await tx`DELETE FROM pdv_customer`;
+			const rows = [
+				...envio.customers.map((c) => ({
+					id: c.customerId,
+					cpf_hash: c.cpfHash,
+					first_name: c.firstName,
+					email: c.email ?? localEmails.get(c.cpfHash) ?? null,
+					phone_last4: c.phoneLast4,
+					has_phone: c.hasPhone,
+				})),
+				...pendingSignups.filter((s) => !incomingHashes.has(s.cpf_hash)),
+			];
+			if (rows.length) await tx`INSERT INTO pdv_customer ${tx(rows)}`;
+		}
+		if (envio.reservations !== undefined && envio.reservations.length) {
+			await tx`
+				UPDATE site_reservation s SET
+					status = v.status, table_id = v."tableId", table_name = v."tableName",
+					boardgame_id = v."boardgameId", boardgame_name = v."boardgameName",
+					reason = v.reason, updated_at = now()
+				FROM jsonb_to_recordset(${json(envio.reservations)}::jsonb)
+					AS v("reservationId" uuid, status text, "tableId" text, "tableName" text, "boardgameId" text, "boardgameName" text, reason text)
+				WHERE s.id = v."reservationId"`;
 		}
 		if (envio.completo) {
 			const ids = envio.itens.map((i) => i.produtoId);
@@ -470,9 +530,19 @@ export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv:
 	return sql().begin(async (tx) => {
 		let estornar = 0;
 		for (const r of resultados) {
-			const [antes] = await tx<{ aplicado_em: Date | null; tipo: string }[]>`SELECT aplicado_em, tipo FROM pdv_evento WHERE id = ${r.eventoId} FOR UPDATE`;
+			const [antes] = await tx<{ aplicado_em: Date | null; tipo: string; payload: Record<string, unknown> }[]>`
+				SELECT aplicado_em, tipo, payload FROM pdv_evento WHERE id = ${r.eventoId} FOR UPDATE`;
 			if (!antes) continue;
 			await tx`UPDATE pdv_evento SET aplicado_em = coalesce(aplicado_em, now()), resultado = ${tx.json(r as unknown as postgres.JSONValue)} WHERE id = ${r.eventoId}`;
+			if (antes.tipo === 'RESERVA_CRIADA' && r.status === 'RECUSADO' && !antes.aplicado_em) {
+				const reservationId = typeof antes.payload?.reservationId === 'string' ? antes.payload.reservationId : null;
+				if (reservationId && UUID.test(reservationId)) {
+					await tx`
+						UPDATE site_reservation SET status = 'RECUSADA', reason = ${r.motivo}, updated_at = now()
+						WHERE id = ${reservationId}::uuid AND status = 'PENDENTE'`;
+				}
+				continue;
+			}
 			if (antes.tipo === 'PAGAMENTO_APROVADO' && r.status === 'RECUSADO') {
 				const marcados = await tx`
 					UPDATE mp_pagamento SET status = 'ESTORNAR', motivo = ${`A loja recusou: ${r.motivo}`}, atualizado_em = now()
@@ -532,13 +602,18 @@ export async function manutencao() {
 		const assinaturas = await tx`
 			UPDATE pdv_evento SET payload = payload - 'cliente'
 			WHERE tipo = 'ASSINATURA_PAGA' AND payload ? 'cliente' AND aplicado_em < now() - interval '1 day'`;
+		// Customer signup events: strip CPF and phone after the PDV applies them (LGPD)
+		const signups = await tx`
+			UPDATE pdv_evento SET payload = payload - 'cpf' - 'phone'
+			WHERE tipo = 'CLIENTE_CADASTRADO' AND (payload ? 'cpf' OR payload ? 'phone') AND aplicado_em < now() - interval '1 day'`;
 		const limites = await tx`DELETE FROM pdv_limite_ip WHERE janela < now() - interval '1 day'`;
 		const fotos = await tx<{ url: string }[]>`SELECT DISTINCT jsonb_array_elements_text(fotos) AS url FROM pdv_produto WHERE fotos IS NOT NULL`;
+		const boardgameFotos = await tx<{ url: string }[]>`SELECT DISTINCT image_url AS url FROM pdv_boardgame WHERE image_url IS NOT NULL AND image_url LIKE 'https://%'`;
 		return {
 			contatosMascarados: pedidos.count,
-			eventosLimpos: eventos.count + assinaturas.count,
+			eventosLimpos: eventos.count + assinaturas.count + signups.count,
 			limitesApagados: limites.count,
-			fotosEmUso: new Set(fotos.map((f) => f.url)),
+			fotosEmUso: new Set([...fotos, ...boardgameFotos].map((f) => f.url)),
 		};
 	});
 }
