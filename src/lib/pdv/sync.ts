@@ -26,7 +26,7 @@ export const MAX_ITENS_POR_PEDIDO = 20;
  * Contract version sent on every PDV request (`x-pdv-versao`) and echoed by the website (`x-site-versao`).
  * Bump whenever the protocol adds new capabilities required by either side.
  */
-export const VERSAO_CONTRATO = 5;
+export const VERSAO_CONTRATO = 6;
 
 /** SHA-256 hex digest of an 11-digit CPF for privacy-safe customer matching between PDV and website. */
 export const hashCpf = (cpf: string): string =>
@@ -53,6 +53,7 @@ export interface EventoPedidoCriado {
     telefoneContato: string;
     /** Desconto no Pix (centésimos de %) que o cliente viu ao fazer o pedido. Ausente = site antigo. */
     descontoPixBp?: number;
+    couponBp?: number;
   };
 }
 
@@ -371,6 +372,11 @@ export interface SiteCouponConfig {
   discountBp: number;
 }
 
+/** Apply an order-level coupon after any payment-method discount. */
+export function couponTotal(cents: number, discountBp: number) {
+  return Math.max(1, cents - Math.round(cents * discountBp / 10_000));
+}
+
 export function normalizeCouponCode(input: unknown): string | null {
   if (typeof input !== "string") return null;
   const code = input.trim().toUpperCase();
@@ -478,7 +484,8 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   const telefoneContato = texto(p.telefoneContato, 20);
   if (!numero || !nomeContato || !telefoneContato) return null;
   const descontoPixBp = p.descontoPixBp === undefined ? undefined : inteiro(p.descontoPixBp, 0, 5_000);
-  if (descontoPixBp === null) return null;
+  const couponBp = p.couponBp === undefined ? undefined : inteiro(p.couponBp, 1, 9999);
+  if (descontoPixBp === null || couponBp === null) return null;
   const itens: ItemEventoPedido[] = [];
   for (const bi of p.itens as Record<string, unknown>[]) {
     const produtoId = texto(bi?.produtoId, 64);
@@ -490,7 +497,7 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   }
   return {
     id, tipo: "PEDIDO_CRIADO", pedidoId, criadoEm,
-    payload: { numero, itens: juntarItens(itens), nomeContato, telefoneContato, ...(descontoPixBp !== undefined ? { descontoPixBp } : {}) },
+    payload: { numero, itens: juntarItens(itens), nomeContato, telefoneContato, ...(descontoPixBp !== undefined ? { descontoPixBp } : {}), ...(couponBp !== undefined ? { couponBp } : {}) },
   };
 }
 

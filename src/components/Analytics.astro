@@ -16,7 +16,7 @@ const domains = import.meta.env.PUBLIC_UMAMI_DOMAINS?.trim() || `${host},www.${h
 	websiteId && (
 		<script is:inline define:vars={{ websiteId, scriptUrl, domains }}>
 			// Da URL e do referrer só saem caminho e parâmetros utm_* (nada de query solta nem #hash).
-			window.jokenpoUmami = function (tipo, dados) {
+			window.jokenpoUmami = function (_eventType, dados) {
 				var limpar = function (valor) {
 					if (typeof valor !== 'string' || !valor) return valor;
 					try {

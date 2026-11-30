@@ -160,9 +160,9 @@ conferidos em `/api/membros/validar` sem gravar nada) e "Pagamento" com o Paymen
 - Cartão: o site cria a assinatura sem plano já autorizada com o token do Brick (`/preapproval` com `card_token_id`,
   `authorized`); cartão recusado não grava nada. Cada cobrança aprovada (`subscription_authorized_payment`, conferida em
   `/v1/payments`) vira `ASSINATURA_PAGA`.
-- Pix mensal: o primeiro Pix aparece no próprio checkout, que espera o pagamento; os seguintes, em `/membros/conta`,
+- Pix mensal: o primeiro Pix aparece no próprio checkout, que espera o pagamento; os seguintes, em `/conta`,
   que deixa pagar o mês seguinte a qualquer momento (no máximo um mês adiantado).
-- Trocar de plano (`/membros/conta`, `POST /api/membros/trocar`, migração 015 `nivel_pendente`/`troca_imediata`):
+- Trocar de plano (`/conta`, `POST /api/membros/trocar`, migração 015 `nivel_pendente`/`troca_imediata`):
   plano menor vale na próxima renovação (cartão: o valor mensal muda no Mercado Pago na hora; Pix: o próximo Pix sai com
   o preço novo). Plano maior é pago na hora com a mesma forma da assinatura, pelo checkout
   (`/membros/assinar?plano=N&troca=1`): cartão = assinatura nova autorizada com o token (a antiga é cancelada e o aviso
@@ -175,7 +175,7 @@ conferidos em `/api/membros/validar` sem gravar nada) e "Pagamento" com o Paymen
   (cookie HttpOnly, 30 dias, `membro_sessao`). A resposta é a mesma exista ou não conta com o e-mail; no máximo 1 link por
   minuto e 5 por hora por e-mail, e limite por IP. O cadastro pelo site abre uma sessão limitada àquela assinatura (o
   e-mail ainda não foi provado) e o e-mail de boas-vindas e os lembretes do Pix trazem um link de acesso de 7 dias.
-  `/membros/conta` mostra plano, situação, saldo do mês, pedidos feitos com o e-mail do membro (`pdv_pedido.membro_id`,
+  `/conta` mostra plano, situação, saldo do mês, pedidos feitos com o e-mail do membro (`pdv_pedido.membro_id`,
   só para sessão com e-mail provado) e o cancelamento (cartão: cancela no Mercado Pago primeiro). O saldo (inscrições e
   consumação que restam) vem do PDV em `saldosAssinaturas` no envio de estoque; sem ele a página manda consultar no balcão.
   Assinatura cancelada no balcão do PDV

@@ -1,10 +1,11 @@
+import { couponCustomer, couponError, trimCouponCode } from '../../../../lib/coupons';
 import type { APIRoute } from 'astro';
 import { checkBotId } from 'botid/server';
 import { handle, json, pedidosNoSite, readJson, type CriarPedidoInput } from '../../../../lib/pdv';
 import { dentroDoLimite, hashIp } from '../../../../lib/pdv/limite';
 import { site } from '../../../../lib/content';
 import { mercadoPagoConfigurado } from '../../../../lib/mp/cliente';
-import { checkCheckoutCpf, requestAccountAtCheckout, signedInSubscriber } from '../../../../lib/customer-account';
+import { accountContact, checkCheckoutCpf, requestAccountAtCheckout, saveAccountContact, signedInSubscriber } from '../../../../lib/customer-account';
 import { PdvError } from '../../../../lib/pdv/types';
 import { sessaoDaRequisicao } from '../../../../lib/sessao-http';
 
@@ -39,12 +40,17 @@ export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	if (!request.headers.get('content-type')?.includes('application/json')) {
 		return json({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'Envie JSON.' } }, 415);
 	}
-	const body = (await readJson(request)) as (Partial<CriarPedidoInput> & { criarConta?: { cpf?: unknown } }) | null;
+	const body = (await readJson(request)) as (Partial<CriarPedidoInput> & { criarConta?: { cpf?: unknown }; coupon?: unknown }) | null;
 	if (!body || typeof body !== 'object') {
 		return json({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'JSON inválido.' } }, 400);
 	}
 	// Signed in with a store account: the order goes under the account e-mail (that is how it is linked to the customer)
-	const signedIn = await (async () => signedInSubscriber(await sessaoDaRequisicao(cookies)))().catch(() => null);
+	let signedIn;
+	try {
+		signedIn = await signedInSubscriber(await sessaoDaRequisicao(cookies));
+	} catch {
+		return json({ erro: { codigo: 'ERRO_INTERNO', mensagem: 'Não foi possível verificar sua sessão. Tente novamente.' } }, 503);
+	}
 	if (signedIn) body.emailContato = signedIn.email;
 	// Account opt-in: a bad CPF is answered before the order holds any stock
 	let accountCpf: string | null = null;
@@ -57,15 +63,28 @@ export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 		}
 	}
 	const contact = {
-		nomeContato: String(body.nomeContato ?? ''),
-		telefoneContato: String(body.telefoneContato ?? ''),
+		nomeContato: String(body.nomeContato ?? '').trim(),
+		telefoneContato: String(body.telefoneContato ?? '').trim(),
 		emailContato: String(body.emailContato ?? ''),
 	};
+	// Signed in without typing the contact: the account's saved one (the phone never goes to the browser)
+	if (signedIn && (!contact.nomeContato || !contact.telefoneContato)) {
+		const saved = await accountContact(signedIn.email).catch(() => null);
+		if (saved) {
+			contact.nomeContato ||= saved.nome;
+			contact.telefoneContato ||= saved.telefone;
+		}
+	}
 	return handle(async (pdv) => {
+		const code = trimCouponCode(body.coupon);
+		if (code && !signedIn) throw couponError('Entre na sua conta para usar um cupom.');
+		const coupon = code && signedIn ? { code, customer: await couponCustomer(signedIn.email) } : undefined;
 		const order = await pdv.criarPedido(
 			{ itens: Array.isArray(body.itens) ? body.itens : [], ...contact },
-			{ ipHash: ip ? hashIp(ip) : undefined, accountRequested: accountCpf !== null },
+			{ ipHash: ip ? hashIp(ip) : undefined, accountRequested: accountCpf !== null, coupon },
 		);
+		// the contact used signed in is the account's from now on
+		if (signedIn) await saveAccountContact(signedIn.email, { nome: contact.nomeContato, telefone: contact.telefoneContato }).catch(() => {});
 		if (accountCpf === null) return order;
 		const conta = await requestAccountAtCheckout({
 			nome: contact.nomeContato,

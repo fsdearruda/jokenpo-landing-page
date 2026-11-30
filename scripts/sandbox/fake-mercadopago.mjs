@@ -125,12 +125,19 @@ export function startFakeMercadoPago({ port, siteUrl, log = console.log }) {
 		// ── Preapproval (card subscription) ──
 		if (req.method === 'POST' && url.pathname === '/preapproval') {
 			const id = `presandbox${randomUUID().slice(0, 8)}`;
-			// Card token from the checkout page (status authorized): tok-ok charges the first month, anything else is refused
+			// Card token from the checkout page (status authorized): tok-ok charges the first month, or schedules if start_date is future; anything else is refused
 			if (body.card_token_id) {
 				if (body.card_token_id !== 'tok-ok') return send(400, { message: 'Card token rejected (sandbox)', status: 400 });
-				const pre = { ...body, id, status: 'pending' };
+				const startAt = Date.parse(body.auto_recurring?.start_date ?? '');
+				const deferred = Number.isFinite(startAt) && startAt > Date.now() + 60_000;
+				const pre = { ...body, id, status: deferred ? 'authorized' : 'pending' };
 				preapprovals.set(id, pre);
-				authorizeCard(pre);
+				if (deferred) {
+					log(`card subscription ${id} scheduled for ${body.auto_recurring.start_date} (R$ ${body.auto_recurring.transaction_amount}/month)`);
+					void notify('subscription_preapproval', id);
+				} else {
+					authorizeCard(pre);
+				}
 				return send(201, pre);
 			}
 			const pre = { ...body, id, status: 'pending', init_point: `${base}/_checkout/${id}` };

@@ -10,7 +10,7 @@ import Icon from './Icon.astro';
 const path = Astro.url.pathname.replace(/\/$/, '') || '/';
 const shopEnabled = site.shop.enabled;
 const isCheckout = path === '/loja/finalizar' || path === '/membros/assinar';
-const isAccount = path === '/membros/conta' || path === '/membros/entrar';
+const isAccount = path === '/conta' || path === '/membros/entrar';
 const current = (active: boolean) => (active ? 'page' : undefined);
 ---
 
@@ -40,9 +40,9 @@ const current = (active: boolean) => (active ? 'page' : undefined);
 				<Icon name="lucide:ticket" size={22} />
 				<span>Assinatura</span>
 			</a>
-			<a href="/membros/conta" aria-current={current(isAccount)}>
+			<a href="/conta" aria-current={current(isAccount)}>
 				<Icon name="lucide:user-round" size={22} />
-				<span>Conta</span>
+				<span data-account-link>Conta</span>
 			</a>
 		</nav>
 	)

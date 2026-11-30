@@ -136,8 +136,8 @@ export async function encerrarSessao(valor: string | null | undefined) {
 export const opcoesDoCookie = (expira: Date) => ({ path: '/', httpOnly: true, sameSite: 'lax' as const, secure: import.meta.env.PROD, expires: expira });
 
 /**
- * Daily cleanup: expired links and sessions, sessions of e-mails that no longer belong to any member, and order links to
- * e-mails that never became an account (LGPD).
+ * Daily cleanup: expired links and sessions, sessions and saved contacts of e-mails that no longer belong to any account,
+ * and order links to e-mails that never became an account (LGPD).
  */
 export async function faxinaDeAcesso() {
 	const db = sql();
@@ -147,6 +147,10 @@ export async function faxinaDeAcesso() {
 			OR (membro_id IS NULL
 				AND NOT EXISTS (SELECT 1 FROM membro m WHERE m.email <> '' AND lower(m.email) = s.email)
 				AND NOT EXISTS (SELECT 1 FROM pdv_customer c WHERE c.email IS NOT NULL AND lower(c.email) = s.email))`;
+	await db`
+		DELETE FROM conta_contato c
+		WHERE NOT EXISTS (SELECT 1 FROM membro m WHERE m.email <> '' AND lower(m.email) = c.email)
+			AND NOT EXISTS (SELECT 1 FROM pdv_customer p WHERE p.email IS NOT NULL AND lower(p.email) = c.email)`;
 	// Account asked for at checkout but never activated: the order stops pointing at that e-mail once the link expired
 	await db`
 		UPDATE pdv_pedido p SET conta_email = NULL

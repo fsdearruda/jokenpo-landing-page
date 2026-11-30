@@ -1,8 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from './db';
-import { assinar, cancelarAssinatura, trocarPlano, verificarCadastro, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
-import { carteiraDoPedido, conciliarPixVencidos, estornarPendentes, lerDadosPagamento, pagarPedido, processarCobrancaMp } from './pagamentos';
+import { assinar, activateCardRenewal, cancelarAssinatura, trocarPlano, verificarCadastro, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
+import { membershipCoupon } from './coupons';
+import { carteiraDoPedido, conciliarPixVencidos, estornarPendentes, lerDadosPagamento, pagarPedido, processarCobrancaMp, reconcilePendingMembershipCard } from './pagamentos';
+import { hashCpf } from './pdv/sync';
 import { abrirSessao, consumirLink, encerrarSessao, pedirLinkDeLogin, sessaoDoCookie } from './sessao-membro';
 import { cloudPdv, confirmarEventos, estadoDaSincronizacao, listarEventos, receberEstoque } from './pdv/cloud';
 import type { EnvioEstoque, PlanoFoto } from './pdv/sync';
@@ -132,8 +134,8 @@ const envio = (extra: Partial<EnvioEstoque> = {}): EnvioEstoque => ({
 
 beforeEach(async () => {
 	const db = sql();
-	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip, mp_pagamento, membro_login, membro_sessao, membro, pdv_boardgame, pdv_table, pdv_customer, site_reservation RESTART IDENTITY`;
-	await db`UPDATE pdv_sync SET pdv_seq = 0, eventos_aplicados_ate = 0, ultimo_contato_em = NULL, ultimo_estoque_em = NULL, alerta_chave = '', planos = NULL`;
+	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip, mp_pagamento, membro_login, membro_sessao, membro, pdv_boardgame, pdv_table, pdv_customer, site_reservation, site_coupon_redemption RESTART IDENTITY`;
+	await db`UPDATE pdv_sync SET pdv_seq = 0, eventos_aplicados_ate = 0, ultimo_contato_em = NULL, ultimo_estoque_em = NULL, alerta_chave = '', planos = NULL, site_coupons = '[]'::jsonb`;
 	seq = 0;
 	orders.clear();
 	nOrder = 0;
@@ -361,7 +363,7 @@ describe('assinatura pelo site', () => {
 	it('Pix mensal: cadastro, primeiro Pix, aprovação, renovação bloqueada e cancelamento', async () => {
 		const r = await assinar(dados);
 		const id = await idDoMembro();
-		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta') });
+		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/conta') });
 		expect(emails.at(-1)?.text).toContain('/membros/entrar?t=');
 		expect((await ver(id)).status).toBe('PENDENTE');
 
@@ -445,7 +447,7 @@ describe('assinatura pelo site', () => {
 
 	it('checkout page, card: authorized with the card token, then the first charge activates it', async () => {
 		const r = await assinar({ ...dados, forma: 'CARTAO', nivel: 3 }, { cardToken: 'tok-ok' });
-		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta') });
+		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/conta') });
 		expect(preapprovalBodies.at(-1)).toMatchObject({ card_token_id: 'tok-ok', status: 'authorized' });
 		const id = await idDoMembro();
 		expect((await sql()`SELECT mp_assinatura, mp_link FROM membro WHERE id = ${id}`)[0]).toEqual({ mp_assinatura: 'PRE1', mp_link: null });
@@ -464,7 +466,7 @@ describe('assinatura pelo site', () => {
 
 	it('checkout page, Pix: the answer carries the first month code', async () => {
 		const r = await assinar(dados, {});
-		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta'), pix: { valorCentavos: 12000, qrCode: 'pix-ORD1', status: 'PENDENTE' } });
+		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/conta'), pix: { valorCentavos: 12000, qrCode: 'pix-ORD1', status: 'PENDENTE' } });
 	});
 
 	it('checkout first step: an active subscription on the CPF stops there, saving nothing', async () => {
@@ -548,7 +550,7 @@ describe('assinatura pelo site', () => {
 		it('upgrade by card: a new card subscription; the old one is cancelled without cancelling the member', async () => {
 			const id = await activeCard(1);
 			await sql()`UPDATE pdv_sync SET versao_pdv = 5`;
-			expect(await trocarPlano(await ver(id), 2, { forma: 'CARTAO', cardToken: 'tok-ok' })).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta') });
+			expect(await trocarPlano(await ver(id), 2, { forma: 'CARTAO', cardToken: 'tok-ok' })).toMatchObject({ redirecionar: expect.stringContaining('/conta') });
 			expect((await sql()`SELECT mp_assinatura FROM membro WHERE id = ${id}`)[0].mp_assinatura).toBe('PRE2');
 			expect(preapprovalPuts).toContainEqual({ id: 'PRE1', status: 'cancelled' });
 
@@ -734,5 +736,238 @@ describe('login do membro por e-mail', () => {
 		await receberEstoque(envio({ saldosAssinaturas: [] }), 3);
 		const [linha] = await sql()`SELECT saldo, saldo_em FROM membro WHERE id = ${id}`;
 		expect(linha).toEqual({ saldo: null, saldo_em: null });
+	});
+});
+
+describe('coupons', () => {
+	const cpf = '52998224725';
+	const customerHash = hashCpf(cpf);
+	const memberEmail = 'bia@exemplo.com';
+	const baseMember = { nivel: 2, nome: 'Bia Lima', cpf, email: memberEmail, telefone: '84999990002' };
+	const coupon = { code: 'SAVE10', discountBp: 1000 };
+	const cartao = (token: string, parcelas = 1) =>
+		({ meio: 'credit_card', token, metodoId: 'master', parcelas, identificacao: { type: 'CPF', number: cpf } }) as const;
+
+	beforeEach(async () => {
+		await receberEstoque(envio({ loja: { acrescimoCartaoBp: 0, descontoPixBp: 500, planos, coupons: [coupon] } }), 6);
+		await sql()`INSERT INTO pdv_customer (id, cpf_hash, first_name, email) VALUES ('cust-bia', ${customerHash}, 'Bia', ${memberEmail})`;
+	});
+
+	it('applies coupon to shop Pix, credit card, and Mercado Pago balance orders and blocks second use across orders and memberships', async () => {
+		const orderPix = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Bia Lima', telefoneContato: '84999990001', emailContato: memberEmail },
+			{ coupon: { code: ' save10 ', customer: customerHash } },
+		);
+		expect(orderPix).toMatchObject({ totalCentavos: 2250, totalPixCentavos: 2137, couponBp: 1000 });
+		expect(await pagarPedido(orderPix.id, { meio: 'pix' })).toMatchObject({ pagamento: { valorCentavos: 2137 } });
+		expect(orders.get('ORD1')).toMatchObject({ total_amount: '21.37' });
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+		const events = await listarEventos(0, 50, 6);
+		expect(events.find((e) => e.tipo === 'PEDIDO_CRIADO')?.payload).toMatchObject({ descontoPixBp: 500, couponBp: 1000 });
+		expect(events.find((e) => e.tipo === 'PAGAMENTO_APROVADO')?.payload).toMatchObject({ valorCentavos: 2137, metodo: 'PIX' });
+
+		// Redeemed coupon is blocked for subsequent shop orders and memberships
+		await expect(
+			cloudPdv.criarPedido(
+				{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Bia Lima', telefoneContato: '84999990002', emailContato: memberEmail },
+				{ coupon: { code: 'SAVE10', customer: customerHash } },
+			),
+		).rejects.toMatchObject({ code: 'DADOS_INVALIDOS', details: { campo: 'coupon' } });
+		await expect(membershipCoupon(memberEmail, cpf, 'SAVE10')).rejects.toMatchObject({ code: 'DADOS_INVALIDOS', details: { campo: 'coupon' } });
+
+		// Credit card and Mercado Pago balance on fresh customers
+		const cardHash = hashCpf('11144477735');
+		const orderCard = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Carlos Silva', telefoneContato: '84999990003', emailContato: 'carlos@exemplo.com' },
+			{ coupon: { code: 'SAVE10', customer: cardHash } },
+		);
+		expect(await pagarPedido(orderCard.id, cartao('tok-ok', 2))).toMatchObject({ status: 'APROVADO', pagamento: { valorCentavos: 2250 } });
+		expect(orders.get('ORD2')).toMatchObject({ total_amount: '22.50' });
+
+		const walletHash = hashCpf('39053344705');
+		const orderWallet = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Diego Costa', telefoneContato: '84999990004', emailContato: 'diego@exemplo.com' },
+			{ coupon: { code: 'SAVE10', customer: walletHash } },
+		);
+		expect(await carteiraDoPedido(orderWallet.id)).toEqual({ preferenciaId: 'PREF1' });
+		expect(preferencias[0]).toMatchObject({ items: [{ unit_price: 22.5 }] });
+		pagamentoMp = {
+			id: 700, status: 'approved', transaction_amount: 22.5, date_approved: new Date().toISOString(),
+			external_reference: `ped-${orderWallet.id}`, payment_type_id: 'account_money', metadata: { canal: 'carteira' },
+		};
+		expect(await (await avisoPagamento('700')).json()).toMatchObject({ resultado: 'APROVADO' });
+	});
+
+	it('rejects coupons when PDV contract < 6 and releases unredeemed or store-refused coupons for reuse', async () => {
+		await receberEstoque(envio({ loja: { acrescimoCartaoBp: 0, descontoPixBp: 500, planos, coupons: [coupon] } }), 5);
+		await expect(
+			cloudPdv.criarPedido(
+				{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Bia Lima', telefoneContato: '84999990001', emailContato: memberEmail },
+				{ coupon: { code: 'SAVE10', customer: customerHash } },
+			),
+		).rejects.toMatchObject({ code: 'DADOS_INVALIDOS', details: { campo: 'coupon' } });
+
+		await receberEstoque(envio({ loja: { acrescimoCartaoBp: 0, descontoPixBp: 500, planos, coupons: [coupon] } }), 6);
+		const expiredOrder = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Bia Lima', telefoneContato: '84999990001', emailContato: memberEmail },
+			{ coupon: { code: 'SAVE10', customer: customerHash } },
+		);
+		await sql()`UPDATE pdv_pedido SET criado_em = now() - interval '40 minutes' WHERE id = ${expiredOrder.id}`;
+
+		// Expired unpaid order frees the coupon for a new order
+		const secondOrder = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Bia Lima', telefoneContato: '84999990002', emailContato: memberEmail },
+			{ coupon: { code: 'SAVE10', customer: customerHash } },
+		);
+		expect(await pagarPedido(secondOrder.id, cartao('tok-ok'))).toMatchObject({ status: 'APROVADO' });
+
+		// Store refuses the paid order (e.g. out of stock): refunded and coupon is released again
+		const [createdEv, paidEv] = await listarEventos(0, 50, 6);
+		const { estornar } = await confirmarEventos([
+			{ eventoId: createdEv.id, status: 'RECUSADO', motivo: 'ESTOQUE_INSUFICIENTE', pedido: { pedidoId: secondOrder.id, numeroPdv: 44, status: 'RECUSADO', validoAte: null, motivo: 'Sem estoque' } },
+			{ eventoId: paidEv.id, status: 'RECUSADO', motivo: 'PEDIDO_ENCERRADO', pedido: { pedidoId: secondOrder.id, numeroPdv: 44, status: 'RECUSADO', validoAte: null, motivo: 'Sem estoque' } },
+		], 6);
+		expect(estornar).toBe(1);
+
+		const retriedOrder = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Bia Lima', telefoneContato: '84999990003', emailContato: memberEmail },
+			{ coupon: { code: 'SAVE10', customer: customerHash } },
+		);
+		expect(retriedOrder.totalCentavos).toBe(2250);
+	});
+
+	it('Pix membership with coupon discounts only the first month and blocks reuse even after cancellation', async () => {
+		const res = await assinar({ ...baseMember, forma: 'PIX' }, {}, { coupon, customer: customerHash });
+		expect(res).toMatchObject({ pix: { valorCentavos: 10800, qrCode: 'pix-ORD1', status: 'PENDENTE' } });
+		const [{ id }] = await sql()<{ id: string }[]>`SELECT id FROM membro`;
+		pagarOrder('ORD1');
+		await avisoOrder('ORD1');
+
+		const memberAfterFirst = (await membrosDaSessao({ email: memberEmail, membroId: id }))[0];
+		expect(memberAfterFirst.status).toBe('ATIVA');
+		expect(memberAfterFirst.initialCouponBp).toBeNull();
+
+		// Second month Pix charges full normal plan price (12000)
+		const secondPix = await pixDaMensalidade(memberAfterFirst);
+		expect(secondPix).toMatchObject({ valorCentavos: 12000, qrCode: 'pix-ORD2' });
+
+		// Even after cancelling, the same customer cannot reuse the coupon
+		await cancelarAssinatura(memberAfterFirst);
+		await expect(membershipCoupon(memberEmail, cpf, 'SAVE10')).rejects.toMatchObject({ code: 'DADOS_INVALIDOS', details: { campo: 'coupon' } });
+	});
+
+	it('Card membership with coupon charges discounted first month, activates renewal scheduled for pago_ate at full price, and bills month 2 normally', async () => {
+		const signup = await assinar(
+			{ ...baseMember, forma: 'CARTAO' },
+			{},
+			{ coupon, customer: customerHash, firstPayment: cartao('tok-ok', 1) },
+		);
+		expect(signup).toMatchObject({ redirecionar: expect.stringContaining('/conta?pago=cartao-cupom') });
+		expect(orders.get('ORD1')).toMatchObject({ total_amount: '108.00' });
+		expect(preapprovalBodies).toHaveLength(0);
+
+		const [{ id }] = await sql()<{ id: string }[]>`SELECT id FROM membro`;
+		const activeMember = (await membrosDaSessao({ email: memberEmail, membroId: id }))[0];
+		expect(activeMember).toMatchObject({ status: 'ATIVA', renewalPending: true, initialCardPending: false });
+		expect((await sql()`SELECT mp_assinatura, renewable_from, pago_ate FROM membro WHERE id = ${id}`)[0].mp_assinatura).toBeNull();
+
+		// Activate recurring card renewal: schedules start_date for pago_ate at normal full price (12000)
+		const renewal = await activateCardRenewal(activeMember, 'tok-ok');
+		expect(renewal).toEqual({ redirecionar: '/conta?pago=renovacao' });
+		expect(preapprovalBodies.at(-1)).toMatchObject({
+			card_token_id: 'tok-ok',
+			status: 'authorized',
+			auto_recurring: { transaction_amount: 120, start_date: activeMember.pagoAte },
+		});
+		const refreshed = (await membrosDaSessao({ email: memberEmail, membroId: id }))[0];
+		expect(refreshed.renewalPending).toBe(false);
+
+		// Month 2 recurring charge arrives from Mercado Pago at full price
+		cobrancaMp = { id: 81, preapproval_id: 'PRE1', transaction_amount: 120, payment: { id: 8801, status: 'approved' } };
+		pagamentoMp = { id: 8801, status: 'approved', transaction_amount: 120, date_approved: new Date().toISOString() };
+		expect(await processarCobrancaMp('81')).toBe('APROVADO');
+		const paidEvents = (await listarEventos(0, 50, 6)).filter((e) => e.tipo === 'ASSINATURA_PAGA');
+		expect(paidEvents.map((e) => e.payload.valorCentavos)).toEqual([10800, 12000]);
+	});
+
+	it('activateCardRenewal omits start_date once pago_ate has passed and rejects refused card without saving mp_assinatura', async () => {
+		await assinar(
+			{ ...baseMember, forma: 'CARTAO' },
+			{},
+			{ coupon, customer: customerHash, firstPayment: cartao('tok-ok', 1) },
+		);
+		const [{ id }] = await sql()<{ id: string }[]>`SELECT id FROM membro`;
+		const member = (await membrosDaSessao({ email: memberEmail, membroId: id }))[0];
+
+		await expect(activateCardRenewal(member, 'tok-recusa')).rejects.toMatchObject({ code: 'PAGAMENTO_RECUSADO', status: 402 });
+		expect((await sql()`SELECT mp_assinatura FROM membro WHERE id = ${id}`)[0].mp_assinatura).toBeNull();
+
+		await sql()`UPDATE membro SET pago_ate = now() - interval '1 hour' WHERE id = ${id}`;
+		await activateCardRenewal((await membrosDaSessao({ email: memberEmail, membroId: id }))[0], 'tok-ok');
+		expect(preapprovalBodies.at(-1)?.auto_recurring).not.toHaveProperty('start_date');
+	});
+
+	it('Card membership with coupon refused on first charge cancels pending record and releases coupon for retry', async () => {
+		await expect(
+			assinar({ ...baseMember, forma: 'CARTAO' }, {}, { coupon, customer: customerHash, firstPayment: cartao('tok-recusa', 1) }),
+		).rejects.toMatchObject({ code: 'PAGAMENTO_RECUSADO', status: 402 });
+		const [row] = await sql()`SELECT status, initial_card_pending FROM membro`;
+		expect(row).toEqual({ status: 'CANCELADA', initial_card_pending: false });
+
+		// Customer can immediately retry with a valid card and the same coupon
+		const retry = await assinar(
+			{ ...baseMember, forma: 'CARTAO' },
+			{},
+			{ coupon, customer: customerHash, firstPayment: cartao('tok-ok', 1) },
+		);
+		expect(retry).toMatchObject({ redirecionar: expect.stringContaining('/conta?pago=cartao-cupom') });
+	});
+
+	it('Card membership in review blocks duplicate signups and resolves via webhook approval or failure', async () => {
+		const pending = await assinar(
+			{ ...baseMember, forma: 'CARTAO' },
+			{},
+			{ coupon, customer: customerHash, firstPayment: cartao('tok-analise', 1) },
+		);
+		expect(pending).toMatchObject({ redirecionar: expect.stringContaining('/conta?pago=cartao-analise') });
+		const [{ id }] = await sql()<{ id: string }[]>`SELECT id FROM membro`;
+		expect((await membrosDaSessao({ email: memberEmail, membroId: id }))[0].initialCardPending).toBe(true);
+
+		// Duplicate signup while in review is blocked
+		await expect(
+			assinar({ ...baseMember, forma: 'CARTAO' }, {}, { coupon, customer: customerHash, firstPayment: cartao('tok-ok', 1) }),
+		).rejects.toMatchObject({ code: 'STATUS_INVALIDO', status: 409 });
+
+		// Case A: review fails -> member cancelled, initial_card_pending cleared, coupon released
+		orders.get('ORD1')!.status = 'failed';
+		expect(await (await avisoOrder('ORD1')).json()).toMatchObject({ resultado: 'EXPIRADO' });
+		expect((await sql()`SELECT status, initial_card_pending FROM membro WHERE id = ${id}`)[0]).toEqual({ status: 'CANCELADA', initial_card_pending: false });
+		expect(await membershipCoupon(memberEmail, cpf, 'SAVE10')).toMatchObject({ coupon });
+
+		// Case B: second attempt goes into review, then resolves via reconciliation when webhook was missed
+		await assinar({ ...baseMember, forma: 'CARTAO' }, {}, { coupon, customer: customerHash, firstPayment: cartao('tok-analise', 1) });
+		const [{ id: secondId }] = await sql()<{ id: string }[]>`SELECT id FROM membro ORDER BY criado_em DESC LIMIT 1`;
+		pagarOrder('ORD2');
+		await sql()`UPDATE mp_pagamento SET consultado_em = now() - interval '1 minute' WHERE mp_order_id = 'ORD2'`;
+		await reconcilePendingMembershipCard(secondId);
+		const activated = (await membrosDaSessao({ email: memberEmail, membroId: secondId }))[0];
+		expect(activated).toMatchObject({ status: 'ATIVA', renewalPending: true, initialCardPending: false });
+		const [redemption] = await sql()`SELECT redeemed_at FROM site_coupon_redemption WHERE member_id = ${secondId}`;
+		expect(redemption.redeemed_at).not.toBeNull();
+	});
+
+	it('faxinaDasAssinaturas sends card renewal reminder 5 days before pago_ate when mp_assinatura is null', async () => {
+		await assinar(
+			{ ...baseMember, forma: 'CARTAO' },
+			{},
+			{ coupon, customer: customerHash, firstPayment: cartao('tok-ok', 1) },
+		);
+		await sql()`UPDATE membro SET pago_ate = now() + interval '3 days'`;
+		emails.length = 0;
+		expect((await faxinaDasAssinaturas()).lembretes).toBe(1);
+		expect(emails[0].subject).toBe('Ative sua renovação automática | Jokenpo');
+		expect(emails[0].text).toContain('renovação automática no cartão');
+		expect((await faxinaDasAssinaturas()).lembretes).toBe(0);
 	});
 });

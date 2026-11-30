@@ -183,12 +183,19 @@ export async function criarAssinaturaCartao(a: {
 	motivo: string;
 	voltarPara: string;
 	cardToken?: string;
+	startDate?: Date;
 }): Promise<AssinaturaMp> {
 	const json = await chamar('POST', '/preapproval', {
 		reason: a.motivo.slice(0, 150),
 		external_reference: referencia(a.ref),
 		payer_email: a.email,
-		auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: a.valorCentavos / 100, currency_id: 'BRL' },
+		auto_recurring: {
+			frequency: 1,
+			frequency_type: 'months',
+			transaction_amount: a.valorCentavos / 100,
+			currency_id: 'BRL',
+			...(a.startDate ? { start_date: a.startDate.toISOString() } : {}),
+		},
 		back_url: a.voltarPara,
 		...(a.cardToken ? { card_token_id: a.cardToken, status: 'authorized' } : { status: 'pending' }),
 	});

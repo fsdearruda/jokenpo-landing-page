@@ -5,17 +5,22 @@
  */
 type Settings = {
 	initialization: { amount: number; preferenceId?: string };
-	customization?: { paymentMethods?: { debitCard?: string; maxInstallments?: number } };
+	customization?: { paymentMethods?: { creditCard?: string; debitCard?: string; bankTransfer?: string; maxInstallments?: number } };
 	callbacks: { onReady: () => void; onSubmit: (data: { selectedPaymentMethod: string; formData: Record<string, unknown> }) => Promise<void> };
 };
 
 export function mountFakeBrick(container: HTMLElement, settings: Settings, mpUrl: string) {
+	const methods = settings.customization?.paymentMethods;
 	const options: [string, string][] = [
-		['credit_card:tok-ok', 'Cartão de crédito (teste: aprovado)'],
-		['credit_card:tok-recusa', 'Cartão de crédito (teste: recusado)'],
-		['credit_card:tok-analise', 'Cartão de crédito (teste: em análise)'],
-		...(settings.customization?.paymentMethods?.debitCard ? [['debit_card:tok-ok', 'Cartão de débito (teste: aprovado)'] as [string, string]] : []),
-		['bank_transfer:pix', 'Pix'],
+		...(methods?.creditCard
+			? ([
+					['credit_card:tok-ok', 'Cartão de crédito (teste: aprovado)'],
+					['credit_card:tok-recusa', 'Cartão de crédito (teste: recusado)'],
+					['credit_card:tok-analise', 'Cartão de crédito (teste: em análise)'],
+				] as [string, string][])
+			: []),
+		...(methods?.debitCard ? [['debit_card:tok-ok', 'Cartão de débito (teste: aprovado)'] as [string, string]] : []),
+		...(methods?.bankTransfer ? [['bank_transfer:pix', 'Pix'] as [string, string]] : []),
 		...(settings.initialization.preferenceId ? [['wallet_purchase:', 'Mercado Pago (saldo)'] as [string, string]] : []),
 	];
 	const form = document.createElement('form');

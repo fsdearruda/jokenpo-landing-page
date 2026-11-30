@@ -17,13 +17,27 @@ interface Props {
 	plan?: { nivel: number; nome: string; precoCentavos: number; beneficios: string[] };
 	/** Plan upgrade of a signed-in member: no contact step, paid with the subscription's own method. */
 	upgrade?: { nome: string; email: string; forma: 'CARTAO' | 'PIX' };
+	/** Recurring card authorization after paying a discounted first month with a coupon. */
+	renewal?: { nome: string; email: string; pagoAte: string | null };
 }
-const { kind, open, pixDiscountBp = 0, plan, upgrade } = Astro.props;
+const { kind, open, pixDiscountBp = 0, plan, upgrade, renewal } = Astro.props;
 const shop = kind === 'shop';
+const skipContact = Boolean(upgrade || renewal);
 const whatsappHref = `https://wa.me/${site.contact.whatsapp.replace(/\D/g, '')}`;
 // Local sandbox only (`pnpm sandbox`): a stand-in for the Payment Brick that talks to the fake Mercado Pago
 const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? (process.env.MP_API_URL ?? '') : '';
 const brl = (cents: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
+const renewalFuture = !!renewal?.pagoAte && new Date(renewal.pagoAte).getTime() > Date.now() + 5 * 60_000;
+const renewalDateText = renewalFuture && renewal?.pagoAte ? formatDate(renewal.pagoAte) : null;
+const renewalWaitText = renewal && plan
+	? renewalDateText
+		? `Nada será cobrado hoje. A primeira cobrança automática de ${brl(plan.precoCentavos)} acontece em ${renewalDateText}.`
+		: `Seu 1º mês já venceu. Ao confirmar o cartão, a cobrança mensal de ${brl(plan.precoCentavos)} começa hoje.`
+	: '';
+const renewalSummaryNote = renewalDateText
+	? `Seu 1º mês já está pago até ${renewalDateText}. A cobrança automática no cartão só começa depois dessa data.`
+	: 'A cobrança automática de todo mês começa hoje. Cancele quando quiser em Minha conta.';
 // Plan-only text
 const copy = {
 	backLink: 'Voltar para os planos',
@@ -38,6 +52,7 @@ const copy = {
 	renewNote: 'Renova todo mês. Cancele quando quiser em Minha conta.',
 	changePlan: 'Trocar de plano',
 	upgradeTitle: 'Mudar para',
+	renewalTitle: 'Ativar renovação ·',
 	upgradeNote: 'O novo plano começa agora e o mês atual termina hoje.',
 	upgradeStepTitle: '1. Sua assinatura',
 };
@@ -49,14 +64,16 @@ const copy = {
 		data-plan-level={plan?.nivel}
 		data-plan-price={plan?.precoCentavos}
 		data-upgrade={upgrade?.forma}
+		data-renewal={renewal ? 'true' : undefined}
+		data-payer-email={upgrade?.email ?? renewal?.email}
 		data-mp-key={MP_PUBLIC_KEY}
 		data-desconto-pix={pixDiscountBp}
 		data-sandbox-mp={sandboxMp || undefined}
 	>
 		<p class="checkout-voltar">
-			<a href={shop ? '/loja#sacola' : '/membros#planos'}><Icon name="lucide:chevron-left" size={16} weight={3} /> {shop ? 'Voltar para a sacola' : copy.backLink}</a>
+			<a href={shop ? '/loja#sacola' : renewal ? '/conta' : '/membros#planos'}><Icon name="lucide:chevron-left" size={16} weight={3} /> {shop ? 'Voltar para a sacola' : renewal ? 'Voltar para Minha conta' : copy.backLink}</a>
 		</p>
-		<h1>{shop ? 'Finalizar compra' : `${upgrade ? copy.upgradeTitle : copy.title} ${plan!.nome}`}</h1>
+		<h1>{shop ? 'Finalizar compra' : `${upgrade ? copy.upgradeTitle : renewal ? copy.renewalTitle : copy.title} ${plan!.nome}`}</h1>
 
 		{
 			!open ? (
@@ -112,8 +129,8 @@ const copy = {
 					<div class="checkout-grid" data-role="conteudo" hidden>
 						<div class="checkout-passos">
 							<section class="form-panel" aria-labelledby="dados-titulo">
-								<h2 id="dados-titulo">{upgrade ? copy.upgradeStepTitle : '1. Seus dados'}</h2>
-								<div class="checkout-gate" data-role="gate" role="group" aria-labelledby="gate-titulo" hidden={!!upgrade}>
+								<h2 id="dados-titulo">{skipContact ? copy.upgradeStepTitle : '1. Seus dados'}</h2>
+								<div class="checkout-gate" data-role="gate" role="group" aria-labelledby="gate-titulo" hidden={skipContact}>
 									<h3 class="checkout-gate-title" id="gate-titulo">Já é cliente da Jokenpo?</h3>
 									<p>{shop ? 'Entre com o CPF ou e-mail do seu cadastro na loja. O pedido fica ligado à sua conta.' : copy.gateText}</p>
 									<div class="checkout-gate-actions">
@@ -126,7 +143,11 @@ const copy = {
 									<p class="checkout-account" data-role="signed-in" hidden>
 										<Icon name="lucide:check" size={18} />
 										<span>{shop ? 'Comprando como' : copy.signedInPrefix} <strong data-role="signed-in-name"></strong> (<span data-role="signed-in-email"></span>).</span>
-										<button type="submit" form="c-sair" class="link-botao">Não é você? Sair</button>
+										<button type="submit" form="c-sair" class="text-action">Não é você? Sair</button>
+									</p>
+									<p class="checkout-salvo" data-role="saved-contact" hidden>
+										<span data-role="saved-contact-text"></span>
+										<button type="button" class="text-action" data-role="saved-contact-edit">Alterar dados</button>
 									</p>
 									<p class="checkout-account" data-role="new-note" hidden>{shop ? 'Não encontramos esse CPF na loja. Preencha seus dados para continuar.' : copy.newNote}</p>
 									<div class="form-field">
@@ -175,13 +196,24 @@ const copy = {
 											<p class="form-error" id="c-aceite-erro"></p>
 										</div>
 									)}
+									{!skipContact && (
+										<div class="form-field">
+											<label for="c-coupon">Cupom de desconto (opcional)</label>
+											<input class="form-input" id="c-coupon" name="coupon" maxlength="32" autocapitalize="characters" spellcheck="false" placeholder="Ex.: BEMVINDO10" aria-describedby="coupon-help c-coupon-erro" />
+											<p class="form-help" id="coupon-help" data-role="coupon-help">
+												Cupom é para quem tem conta: <a href={shop ? '/membros/entrar?voltar=finalizar' : `/membros/entrar?voltar=assinar&plano=${plan!.nivel}`}>entre aqui</a> para usar.{!shop && ' O desconto vale só no 1º mês.'}
+											</p>
+											<p class="form-error" id="c-coupon-erro"></p>
+										</div>
+									)}
 									<button type="submit" class="button button-yellow form-submit" data-role="continuar">Continuar para pagamento</button>
 								</form>
-								<div class="dados-resumo" data-role="dados-resumo" hidden={!upgrade}>
-									{upgrade && (
+								<div class="dados-resumo" data-role="dados-resumo" hidden={!skipContact}>
+									{(upgrade ?? renewal) && (
 										<>
-											<div>{upgrade.nome}</div>
-											<div>{upgrade.email}</div>
+											<div>{(upgrade ?? renewal)!.nome}</div>
+											<div>{(upgrade ?? renewal)!.email}</div>
+											{renewalDateText && <div>1º mês pago até {renewalDateText}</div>}
 										</>
 									)}
 								</div>
@@ -191,7 +223,7 @@ const copy = {
 
 							<section class="form-panel" aria-labelledby="pagamento-titulo">
 								<h2 id="pagamento-titulo" tabindex="-1">2. Pagamento</h2>
-								<p class="form-help" data-role="pagamento-espera">Preencha seus dados acima para liberar as formas de pagamento.</p>
+								<p class="form-help" data-role="pagamento-espera">{renewal ? renewalWaitText : 'Preencha seus dados acima para liberar as formas de pagamento.'}</p>
 								<p class="form-alert" data-role="pagamento-erro" role="alert" tabindex="-1" hidden></p>
 								<div id="paymentBrick_container" data-role="brick"></div>
 								<div class="pix" data-role="pix" hidden>
@@ -202,7 +234,7 @@ const copy = {
 									</div>
 									<button type="button" class="button button-yellow form-submit" data-role="pix-copiar">Copiar código</button>
 									<p class="form-help" data-role="pix-status" role="status" aria-live="polite"></p>
-									<button type="button" class="link-botao" data-role="trocar">Escolher outra forma de pagamento</button>
+									<button type="button" class="text-action" data-role="trocar">Escolher outra forma de pagamento</button>
 								</div>
 							</section>
 						</div>
@@ -212,6 +244,10 @@ const copy = {
 							<h2 id="resumo-titulo">Resumo do pedido</h2>
 							<ul class="resumo-itens" data-role="itens" role="list"></ul>
 							<dl class="resumo-totais">
+								<div class="resumo-cupom" data-role="linha-cupom" hidden>
+									<dt data-role="rotulo-cupom">Cupom</dt>
+									<dd data-role="valor-cupom"></dd>
+								</div>
 								<div class="resumo-pix" data-role="linha-pix">
 									<dt>Total no Pix</dt>
 									<dd data-role="total-pix"></dd>
@@ -230,6 +266,16 @@ const copy = {
 								<b>{plan!.nome}</b>
 								<span class="resumo-preco">{brl(plan!.precoCentavos)}<small>{copy.perMonth}</small></span>
 							</p>
+							<dl class="resumo-totais resumo-plano-cupom" data-role="resumo-plano-cupom" hidden>
+								<div class="resumo-pix">
+									<dt data-role="rotulo-primeiro-mes">1º mês com cupom</dt>
+									<dd data-role="valor-primeiro-mes"></dd>
+								</div>
+								<div>
+									<dt>Depois</dt>
+									<dd>{brl(plan!.precoCentavos)}{copy.perMonth}</dd>
+								</div>
+							</dl>
 							<ul class="resumo-beneficios" role="list">
 								{plan!.beneficios.map((b) => (
 									<li>
@@ -238,8 +284,8 @@ const copy = {
 									</li>
 								))}
 							</ul>
-							<p class="form-help">{upgrade ? copy.upgradeNote : copy.renewNote}</p>
-							<a class="resumo-trocar" href="/membros#planos">{copy.changePlan}</a>
+							<p class="form-help">{upgrade ? copy.upgradeNote : renewal ? renewalSummaryNote : copy.renewNote}</p>
+							{!renewal && <a class="resumo-trocar" href="/membros#planos">{copy.changePlan}</a>}
 						</aside>
 					)}
 					</div>
@@ -478,18 +524,7 @@ const copy = {
 		resize: none;
 	}
 
-	.link-botao {
-		justify-self: center;
-		min-block-size: 44px;
-		padding: 0 0.5rem;
-		border: 0;
-		background: none;
-		color: var(--ink);
-		font: 600 0.875rem/1 var(--font-body);
-		text-decoration: underline;
-		text-underline-offset: 3px;
-		cursor: pointer;
-	}
+	.text-action { justify-self: center; }
 
 	.resumo-itens {
 		display: grid;
@@ -535,8 +570,28 @@ const copy = {
 		font-weight: 700;
 	}
 
+	.resumo-totais[hidden],
 	.resumo-totais [hidden] {
 		display: none;
+	}
+
+	.resumo-cupom {
+		color: var(--ink-muted);
+		font-weight: 600;
+	}
+
+	.resumo-plano-cupom {
+		margin-block: 0.75rem 1rem;
+		padding-block: 0.75rem;
+		border-top: 1px solid oklch(0.88 0.01 285);
+		border-bottom: 1px solid oklch(0.88 0.01 285);
+	}
+
+	.form-help a {
+		color: var(--ink);
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
 	.checkout-gate {
@@ -591,6 +646,21 @@ const copy = {
 		color: var(--ink);
 	}
 
+	.checkout-salvo {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.75rem;
+		margin: 0;
+		color: var(--ink);
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.checkout-salvo[hidden] {
+		display: none;
+	}
+
 	.checkout-account :global(.icon) {
 		flex: none;
 	}
@@ -635,15 +705,4 @@ const copy = {
 		}
 	}
 
-	.link-botao {
-		min-block-size: 44px;
-		padding: 0;
-		border: 0;
-		background: none;
-		color: var(--ink);
-		font: 600 0.875rem/1 var(--font-body);
-		text-decoration: underline;
-		text-underline-offset: 3px;
-		cursor: pointer;
-	}
 </style>

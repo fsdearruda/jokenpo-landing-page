@@ -77,8 +77,6 @@ const publico = (p: LinhaPagamento): PixPublico => ({
 	expiraEm: p.expira_em?.toISOString() ?? null,
 });
 
-const emailValido = (e: string) => e.length <= 120 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Alvo = { pedidoId?: string; membroId?: string };
 
@@ -177,8 +175,9 @@ export async function conciliarPixVencidos(limite = 30) {
 	if (!mercadoPagoConfigurado()) return { conferidos: 0, aprovados: 0 };
 	const pendentes = await sql()<{ mp_order_id: string }[]>`
 		SELECT mp_order_id FROM mp_pagamento
-		WHERE status = 'PENDENTE' AND mp_order_id IS NOT NULL AND expira_em < now() - interval '5 minutes'
-		ORDER BY expira_em LIMIT ${limite}`;
+		WHERE status = 'PENDENTE' AND mp_order_id IS NOT NULL
+			AND (expira_em < now() - interval '5 minutes' OR (expira_em IS NULL AND criado_em < now() - interval '5 minutes'))
+		ORDER BY coalesce(expira_em, criado_em) LIMIT ${limite}`;
 	let aprovados = 0;
 	for (const p of pendentes) {
 		try {
@@ -188,6 +187,71 @@ export async function conciliarPixVencidos(limite = 30) {
 		}
 	}
 	return { conferidos: pendentes.length, aprovados };
+}
+
+/**
+ * Charges the discounted first month of a card membership as a single Orders API card payment, separate from the
+ * full-price recurring preapproval authorized afterwards.
+ */
+export async function chargeFirstMembershipCard(
+	memberId: string,
+	email: string,
+	amountCents: number,
+	planName: string,
+	card: Exclude<DadosPagamento, { meio: 'pix' }>,
+): Promise<'APROVADO' | 'PENDENTE'> {
+	if (!mercadoPagoConfigurado()) throw new PdvError('STATUS_INVALIDO', 'A assinatura pelo site está pausada. Assine no balcão da loja.', 503);
+	let order: OrderMp;
+	try {
+		order = await criarCartao({
+			ref: { tipo: 'ASSINATURA', id: memberId },
+			valorCentavos: amountCents,
+			email,
+			descricao: `Jokenpo · ${planName} (1º mês)`,
+			cartao: { metodoId: card.metodoId, tipo: card.meio, token: card.token, parcelas: 1 },
+			identificacao: card.identificacao,
+		});
+	} catch (error) {
+		if (error instanceof ErroMercadoPago && error.status >= 400 && error.status < 500) {
+			console.error('[pagamentos] first-month membership card refused on creation', error.message);
+			throw new PdvError('PAGAMENTO_RECUSADO', motivoRecusa(error.message), 402);
+		}
+		throw error;
+	}
+	if (orderEncerrada(order)) {
+		throw new PdvError('PAGAMENTO_RECUSADO', motivoRecusa(`${order.statusDetail} ${order.pagamento?.status ?? ''}`), 402);
+	}
+	const db = sql();
+	await db`
+		INSERT INTO mp_pagamento (id, tipo, membro_id, mp_order_id, valor_centavos, metodo, parcelas, status)
+		VALUES (${randomUUID()}, 'ASSINATURA', ${memberId}, ${order.id}, ${amountCents}, 'CREDITO', 1, 'PENDENTE')
+		ON CONFLICT (mp_order_id) DO NOTHING`;
+	const result = await processarOrder(order);
+	if (result === 'ESTORNAR') {
+		await estornarPendentes().catch(() => null);
+		throw new PdvError('STATUS_INVALIDO', 'Não foi possível concluir o pagamento. O valor cobrado foi estornado.', 409);
+	}
+	return result === 'APROVADO' ? 'APROVADO' : 'PENDENTE';
+}
+
+/** Polls Mercado Pago for an in-review first-month membership card charge when enough time has elapsed. */
+export async function reconcilePendingMembershipCard(memberId: string): Promise<void> {
+	if (!mercadoPagoConfigurado()) return;
+	const db = sql();
+	const [payment] = await db<LinhaPagamento[]>`
+		SELECT * FROM mp_pagamento
+		WHERE membro_id = ${memberId} AND metodo <> 'PIX' AND status = 'PENDENTE' AND mp_order_id IS NOT NULL
+		ORDER BY criado_em DESC LIMIT 1`;
+	if (!payment?.mp_order_id) return;
+	if (payment.consultado_em && Date.now() - payment.consultado_em.getTime() <= 20_000) return;
+	await db`UPDATE mp_pagamento SET consultado_em = now() WHERE id = ${payment.id}`;
+	try {
+		if ((await processarOrder(await buscarOrder(payment.mp_order_id))) === 'ESTORNAR') {
+			await estornarPendentes().catch(() => null);
+		}
+	} catch (error) {
+		console.error('[pagamentos] pending membership card check failed', error instanceof Error ? error.message : error);
+	}
 }
 
 // ─── Checkout (pay-first) ───────────────────────────────
@@ -402,6 +466,11 @@ export async function processarOrder(order: OrderMp): Promise<'APROVADO' | 'EXPI
 		}
 		if (orderEncerrada(order) && p.status === 'PENDENTE') {
 			await tx`UPDATE mp_pagamento SET status = 'EXPIRADO', atualizado_em = now() WHERE id = ${p.id}`;
+			if (p.tipo === 'ASSINATURA' && p.metodo !== 'PIX' && p.membro_id) {
+				await tx`
+					UPDATE membro SET status = 'CANCELADA', initial_card_pending = false, atualizado_em = now()
+					WHERE id = ${p.membro_id} AND status = 'PENDENTE'`;
+			}
 			return 'EXPIRADO';
 		}
 		return p.status === 'APROVADO' ? 'APROVADO' : 'PENDENTE';
@@ -411,11 +480,16 @@ export async function processarOrder(order: OrderMp): Promise<'APROVADO' | 'EXPI
 /** false = not approved (monthly fee for a cancelled subscription): the payment is left to refund. */
 async function aprovar(tx: Tx, p: LinhaPagamento, pagamentoId: string, pagoEm: Date): Promise<boolean> {
 	if (p.tipo === 'PEDIDO') {
-		const [ped] = await tx<{ status: string; motivo: string | null }[]>`SELECT status, motivo FROM pdv_pedido WHERE id = ${p.pedido_id} FOR UPDATE`;
+		const [ped] = await tx<{ status: string; motivo: string | null; coupon_bp: number | null }[]>`SELECT status, motivo, coupon_bp FROM pdv_pedido WHERE id = ${p.pedido_id} FOR UPDATE`;
 		// checkout order waiting for payment (or expired only for lack of payment: paid late still counts, the store
 		// checks the stock), or an order of the older flow already separated by the store
-		const pagavel =
+		const statusAllowsPayment =
 			ped?.status === 'AGUARDANDO_PAGAMENTO' || ped?.status === 'PAGAMENTO_PENDENTE' || (ped?.status === 'EXPIRADO' && ped.motivo === MOTIVO_NAO_PAGO);
+		const couponClaimed = statusAllowsPayment && ped?.coupon_bp
+			? (await tx`UPDATE site_coupon_redemption SET redeemed_at = ${pagoEm}
+				WHERE order_id = ${p.pedido_id} AND redeemed_at IS NULL RETURNING code`).length > 0
+			: true;
+		const pagavel = statusAllowsPayment && couponClaimed;
 		if (!pagavel) {
 			const motivo = ped?.status === 'PAGO' || ped?.status === 'ENTREGUE' ? 'Pedido já pago por outro pagamento' : 'Pedido encerrado antes do pagamento';
 			await tx`UPDATE mp_pagamento SET status = 'ESTORNAR', mp_pagamento_id = ${pagamentoId}, motivo = ${motivo}, atualizado_em = now() WHERE id = ${p.id}`;
@@ -443,7 +517,7 @@ async function aprovar(tx: Tx, p: LinhaPagamento, pagamentoId: string, pagoEm: D
 
 type LinhaMembro = {
 	id: string; nivel: number; forma: 'CARTAO' | 'PIX'; status: 'PENDENTE' | 'ATIVA' | 'CANCELADA'; nome: string; cpf: string; email: string; telefone: string;
-	mp_assinatura: string | null; pago_ate: Date | null; nivel_pendente: number | null; troca_imediata: boolean;
+	initial_coupon_bp: number | null; initial_card_pending: boolean; renewable_from: Date | null; mp_assinatura: string | null; pago_ate: Date | null; nivel_pendente: number | null; troca_imediata: boolean;
 };
 
 /**
@@ -453,7 +527,14 @@ type LinhaMembro = {
  */
 async function registrarMensalidade(tx: Tx, membroId: string, pg: { valorCentavos: number; pagamentoId: string; metodo: 'PIX' | 'CREDITO'; pagoEm: Date }) {
 	const [m] = await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${membroId} FOR UPDATE`;
-	if (m.status === 'CANCELADA') return null;
+	if (!m || m.status === 'CANCELADA') return null;
+	if (!m.pago_ate && m.initial_coupon_bp) {
+		const claimed = await tx`
+			UPDATE site_coupon_redemption SET redeemed_at = ${pg.pagoEm}
+			WHERE member_id = ${m.id} AND redeemed_at IS NULL
+			RETURNING code`;
+		if (claimed.length === 0) return null;
+	}
 	// Plan change (015): a payment of the pending plan's price applies it. Upgrade = the new month starts now (the store PC
 	// ends the running cycle; a month paid ahead moves after the new one); downgrade = the usual renewal.
 	const [sync] = await tx<{ planos: { nivel: number; precoCentavos: number }[] | null }[]>`SELECT planos FROM pdv_sync WHERE id = 1`;
@@ -465,6 +546,8 @@ async function registrarMensalidade(tx: Tx, membroId: string, pg: { valorCentavo
 	const pagoAte = immediate ? somarUmMes(paidAhead ? somarUmMes(pg.pagoEm) : pg.pagoEm) : novoPagoAte(m.pago_ate, pg.pagoEm);
 	await tx`
 		UPDATE membro SET pago_ate = ${pagoAte}, status = 'ATIVA', mp_link = NULL, nivel = ${nivel},
+			initial_card_pending = false,
+			renewable_from = CASE WHEN forma = 'CARTAO' AND mp_assinatura IS NULL AND pago_ate IS NULL THEN ${pagoAte} ELSE renewable_from END,
 			nivel_pendente = ${applies ? null : m.nivel_pendente}, troca_imediata = ${applies ? false : m.troca_imediata}, atualizado_em = now()
 		WHERE id = ${m.id}`;
 	const [evento] = await tx<{ id: string }[]>`
@@ -546,7 +629,7 @@ export async function registrarCancelamento(membroId: string, motivo: string) {
 	return sql().begin(async (tx) => {
 		const [m] = await tx<{ status: string }[]>`SELECT status FROM membro WHERE id = ${membroId} FOR UPDATE`;
 		if (!m || m.status === 'CANCELADA') return false;
-		await tx`UPDATE membro SET status = 'CANCELADA', mp_link = NULL, atualizado_em = now() WHERE id = ${membroId}`;
+		await tx`UPDATE membro SET status = 'CANCELADA', mp_link = NULL, initial_card_pending = false, atualizado_em = now() WHERE id = ${membroId}`;
 		// Assinatura que nunca foi paga não existe no PDV: não precisa avisar
 		if (m.status === 'ATIVA') {
 			await tx`INSERT INTO pdv_evento (tipo, membro_id, payload) VALUES ('ASSINATURA_CANCELADA', ${membroId}, ${tx.json({ motivo })})`;

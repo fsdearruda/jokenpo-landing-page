@@ -174,8 +174,52 @@ export async function applyVerifiedLoginMeta(email: string, meta: LoginMeta | nu
 			await tx`
 				INSERT INTO pdv_evento (tipo, payload)
 				VALUES ('CLIENTE_CADASTRADO', ${json({ name: meta.name, cpf: meta.cpf, email, phone: meta.phone })})`;
+			await saveAccountContact(email, { nome: meta.name, telefone: meta.phone }, tx);
 		}
 	});
+}
+
+export type AccountContact = { nome: string; telefone: string };
+
+/** Phone for display only: `(84) •••••-0000`. */
+export const maskPhone = (telefone: string) => (telefone.length >= 10 ? `(${telefone.slice(0, 2)}) •••••-${telefone.slice(-4)}` : '');
+
+/**
+ * Contact of a signed-in account, for checkout without typing it (016): the one saved for the account (sign-up, last
+ * purchase), otherwise the latest subscription's. Null when the site has neither.
+ */
+export async function accountContact(email: string): Promise<AccountContact | null> {
+	const db = sql();
+	const [saved] = await db<AccountContact[]>`SELECT nome, telefone FROM conta_contato WHERE email = ${email}`;
+	if (saved) return saved;
+	const [member] = await db<AccountContact[]>`
+		SELECT nome, telefone FROM membro WHERE email <> '' AND lower(email) = ${email} ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
+	return member ?? null;
+}
+
+/**
+ * Signed in, a form posted without the contact (one-tap checkout): fills name and phone from the account and always uses
+ * the account e-mail. Changes `body` in place.
+ */
+export async function fillSignedInContact(body: unknown, email: string) {
+	if (!body || typeof body !== 'object') return;
+	const b = body as Record<string, unknown>;
+	b.email = email;
+	if (String(b.nome ?? '').trim() && String(b.telefone ?? '').trim()) return;
+	const saved = await accountContact(email);
+	if (!saved) return;
+	if (!String(b.nome ?? '').trim()) b.nome = saved.nome;
+	if (!String(b.telefone ?? '').trim()) b.telefone = saved.telefone;
+}
+
+/** Keeps the contact last used by a signed-in account (only digits in the phone). */
+export async function saveAccountContact(email: string, contact: AccountContact, db: postgres.Sql | postgres.TransactionSql = sql()) {
+	const telefone = contact.telefone.replace(/\D/g, '');
+	const nome = contact.nome.trim().replace(/\s+/g, ' ');
+	if (!nome || telefone.length < 10) return;
+	await db`
+		INSERT INTO conta_contato (email, nome, telefone) VALUES (${email}, ${nome}, ${telefone})
+		ON CONFLICT (email) DO UPDATE SET nome = excluded.nome, telefone = excluded.telefone, atualizado_em = now()`;
 }
 
 /** Return the synced PDV customer for a verified email session (null for limited sign-up sessions). */

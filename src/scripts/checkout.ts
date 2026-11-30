@@ -12,6 +12,7 @@ import { initBotId } from 'botid/client/core';
 import { formatPrice, pixPrice } from '../lib/catalog';
 import { registrar } from './analytics';
 import { erroDa, gravarPedido, gravarSacola, lerSacola, SACOLA_KEY, type Line } from './sacola';
+import { currentSession } from './session';
 
 type Order = {
 	id: string;
@@ -19,6 +20,7 @@ type Order = {
 	status: string;
 	itens: { descricao: string; quantidade: number; totalCentavos: number }[];
 	totalCentavos: number;
+	couponBp?: number | null;
 	totalPixCentavos?: number | null;
 	pagarAte?: string | null;
 };
@@ -45,6 +47,8 @@ if (found) {
 	const planPrice = Number(root.dataset.planPrice);
 	/** Plan upgrade of a signed-in member: the subscription's payment method, and no contact step. */
 	const upgradeMethod = root.dataset.upgrade as 'CARTAO' | 'PIX' | undefined;
+	/** Recurring card authorization for a member who paid a discounted first month with a coupon. */
+	const isRenewal = root.dataset.renewal === 'true';
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 	let storageOk = true;
 	try {
@@ -98,6 +102,17 @@ if (found) {
 		const card = order ? order.totalCentavos : items.reduce((sum, [, cents]) => sum + cents, 0);
 		// Pix rounds item by item, like the server
 		const pix = order ? (order.totalPixCentavos ?? card) : bag.reduce((sum, l) => sum + pixPrice(l.price ?? 0, { descontoPixBp: discountBp }) * l.qty, 0);
+		const couponLine = root.querySelector<HTMLElement>('[data-role="linha-cupom"]');
+		if (couponLine) {
+			if (order?.couponBp) {
+				const baseCard = order.itens.reduce((sum, item) => sum + item.totalCentavos, 0);
+				$('[data-role="rotulo-cupom"]').textContent = `Cupom (-${(order.couponBp / 100).toLocaleString('pt-BR')}%)`;
+				$('[data-role="valor-cupom"]').textContent = `-${formatPrice(Math.max(0, baseCard - order.totalCentavos))}`;
+				couponLine.hidden = false;
+			} else {
+				couponLine.hidden = true;
+			}
+		}
 		$('[data-role="linha-pix"]').hidden = pix >= card;
 		$('[data-role="total-pix"]').textContent = formatPrice(pix);
 		$('[data-role="total-cartao"]').textContent = formatPrice(card);
@@ -108,7 +123,7 @@ if (found) {
 		form.querySelectorAll('.form-error').forEach((el) => (el.textContent = ''));
 		form.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
 		const input = name ? field(name) : null;
-		if (input) {
+		if (input && !input.closest('[hidden]')) {
 			input.setAttribute('aria-invalid', 'true');
 			$(`#c-${name}-erro`).textContent = message;
 			formError.hidden = true;
@@ -166,20 +181,31 @@ if (found) {
 		form.hidden = false;
 		focusTarget?.focus();
 	};
-	$('[data-role="gate-new"]').addEventListener('click', () => showContactForm(field('nome')));
+	$('[data-role="gate-new"]').addEventListener('click', async () => {
+		await checkoutSession;
+		if (!gate.hidden) showContactForm(field('nome'));
+	});
 	if (new URLSearchParams(location.search).has('novo')) {
 		newNote.hidden = false;
 		showContactForm();
 	}
-	fetch('/api/membros/sessao', { headers: { accept: 'application/json' } })
-		.then((response) => (response.ok ? response.json() : null))
-		.then((data: { cliente?: { firstName: string; email: string; maskedEmail: string } | null } | null) => {
+	const checkoutSession = currentSession()
+		.then((data) => {
 			const client = data?.cliente;
 			if (!client) return;
+			// One-tap checkout: the account's contact is used as is (the server fills in the phone); "Alterar dados" types it
+			if (client.contato) useSavedContact(client.contato);
+			else if (!field('nome').value) field('nome').value = client.firstName;
 			$('[data-role="signed-in-name"]').textContent = client.firstName || 'você';
 			$('[data-role="signed-in-email"]').textContent = client.maskedEmail;
 			$('[data-role="signed-in"]').hidden = false;
 			newNote.hidden = true;
+			const couponHelp = root.querySelector<HTMLElement>('[data-role="coupon-help"]');
+			if (couponHelp) {
+				couponHelp.textContent = isPlan
+					? 'O desconto vale só no 1º mês; depois segue o valor normal. Uso único por cliente.'
+					: 'Desconto aplicado no Pix e no cartão. Uso único por cliente.';
+			}
 			if (accountOptIn && accountCheck) {
 				accountOptIn.hidden = true; // already has an account
 				accountCheck.checked = false;
@@ -189,22 +215,40 @@ if (found) {
 			email.value = client.email;
 			email.closest<HTMLElement>('.form-field')!.hidden = true;
 			showContactForm();
-		})
-		.catch(() => {
-			/* stay on the "Já é cliente?" step */
 		});
+
+	/* Signed in with a saved contact: name and phone stay out of the way (the server uses the account's) */
+	let savedContact: { nome: string; telefone: string } | null = null;
+	const contactFields = ['nome', 'telefone'].map((name) => field(name).closest<HTMLElement>('.form-field')!);
+	function useSavedContact(contact: { nome: string; telefone: string }) {
+		savedContact = contact;
+		field('nome').value = contact.nome;
+		contactFields.forEach((box) => (box.hidden = true));
+		$('[data-role="saved-contact-text"]').textContent = `${contact.nome} · ${contact.telefone}`;
+		$('[data-role="saved-contact"]').hidden = false;
+	}
+	$('[data-role="saved-contact-edit"]').addEventListener('click', () => {
+		savedContact = null;
+		phone.value = '';
+		contactFields.forEach((box) => (box.hidden = false));
+		$('[data-role="saved-contact"]').hidden = true;
+		field('nome').focus();
+	});
 
 	/* Step 1: create the order */
 	form.addEventListener('submit', async (event) => {
 		event.preventDefault();
-		const data = { nome: field('nome').value.trim(), email: field('email').value.trim(), telefone: phone.value.replace(/\D/g, '') };
+		await checkoutSession;
+		if (continueButton.disabled || order || planReady) return;
+		const data = { nome: field('nome').value.trim(), email: field('email').value.trim(), telefone: savedContact ? '' : phone.value.replace(/\D/g, '') };
 		if (data.nome.length < 2) return showFormError('Informe seu nome completo.', 'nome');
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showFormError('Informe um e-mail válido.', 'email');
-		if (data.telefone.length < 10) return showFormError('Informe um celular válido com DDD.', 'telefone');
+		if (!savedContact && data.telefone.length < 10) return showFormError('Informe um celular válido com DDD.', 'telefone');
 		const wantsAccount = !!accountCheck?.checked && !accountOptIn?.hidden;
+		const coupon = field('coupon')?.value.trim() || undefined;
 		const cpfDigits = cpf.value.replace(/\D/g, '');
 		if ((isPlan || wantsAccount) && cpfDigits.length !== 11) return showFormError('Informe um CPF válido.', 'cpf');
-		if (isPlan) return submitPlanDetails({ ...data, cpf: cpfDigits });
+		if (isPlan) return submitPlanDetails({ ...data, cpf: cpfDigits, coupon });
 		continueButton.disabled = true;
 		continueButton.textContent = 'Enviando…';
 		try {
@@ -216,6 +260,7 @@ if (found) {
 					nomeContato: data.nome,
 					telefoneContato: data.telefone,
 					emailContato: data.email,
+					coupon,
 					...(wantsAccount ? { criarConta: { cpf: cpfDigits } } : {}),
 				}),
 			});
@@ -261,13 +306,13 @@ if (found) {
 		form.hidden = true;
 		const box = $('[data-role="dados-resumo"]');
 		box.replaceChildren(
-			...[data.nome, data.email, phone.value || data.telefone].map((text) => Object.assign(document.createElement('div'), { textContent: text })),
+			...[data.nome, data.email, savedContact?.telefone || phone.value || data.telefone].map((text) => Object.assign(document.createElement('div'), { textContent: text })),
 		);
 		box.hidden = false;
 	};
 
 	/* Plan, step 1: the server checks the details (and an active subscription on that CPF) without saving anything */
-	type PlanDetails = { nome: string; email: string; telefone: string; cpf: string };
+	type PlanDetails = { nome: string; email: string; telefone: string; cpf: string; coupon?: string; firstMonthCents?: number };
 	let planDetails: PlanDetails | null = null;
 	async function submitPlanDetails(data: PlanDetails) {
 		const accepted = (field('aceite') as HTMLInputElement | null)?.checked === true;
@@ -280,14 +325,27 @@ if (found) {
 				headers: { 'content-type': 'application/json', accept: 'application/json' },
 				body: JSON.stringify({ nivel: planLevel, ...data, aceite: true }),
 			});
-			const body = (await response.json().catch(() => null)) as { ok?: boolean; jaMembro?: boolean } | null;
+			const body = (await response.json().catch(() => null)) as { ok?: boolean; jaMembro?: boolean; firstMonthCents?: number; discountBp?: number } | null;
 			if (!response.ok || !body) {
 				const erro = erroDa(body);
 				registrar('assinatura-erro', { status: response.status });
 				return showFormError(erro?.mensagem ?? 'Não foi possível continuar. Tente novamente.', (erro?.detalhes as { campo?: string } | undefined)?.campo);
 			}
 			if (body.jaMembro) return showFormError('Este CPF já tem uma assinatura ativa. Se o e-mail for o cadastrado, enviamos um link de acesso.');
-			planDetails = data;
+			planDetails = { ...data, firstMonthCents: body.firstMonthCents };
+			const planCouponSummary = root.querySelector<HTMLElement>('[data-role="resumo-plano-cupom"]');
+			if (body.firstMonthCents !== undefined) {
+				if (planCouponSummary) {
+					$('[data-role="rotulo-primeiro-mes"]').textContent = body.discountBp
+						? `1º mês (cupom -${(body.discountBp / 100).toLocaleString('pt-BR')}%)`
+						: '1º mês com cupom';
+					$('[data-role="valor-primeiro-mes"]').textContent = formatPrice(body.firstMonthCents);
+					planCouponSummary.hidden = false;
+				}
+				payWait.textContent = `1º mês: ${formatPrice(body.firstMonthCents)} · depois: ${formatPrice(planPrice)}/mês. No cartão, o 1º mês é cobrado agora e você ativa a renovação automática em Minha conta.`;
+			} else if (planCouponSummary) {
+				planCouponSummary.hidden = true;
+			}
 			planReady = true;
 			registrar('assinatura-dados', { nivel: planLevel });
 			showContactSummary(data);
@@ -320,7 +378,7 @@ if (found) {
 	/** Mounts the Payment Brick. After a failure (`keepError`), the message stays on screen and keeps the focus. */
 	async function startPayment(keepError = false) {
 		if (!order && !planReady) return;
-		payWait.hidden = true;
+		payWait.hidden = planDetails?.firstMonthCents === undefined && !isRenewal;
 		pixBox.hidden = true;
 		if (!keepError) {
 			payError.hidden = true;
@@ -338,11 +396,14 @@ if (found) {
 			brick?.unmount();
 			brick = null;
 			const settings: BrickSettings = {
-				initialization: { amount: (order ? order.totalCentavos : planPrice) / 100, payer: { email: field('email').value.trim() } },
+				initialization: {
+					amount: (order ? order.totalCentavos : isRenewal ? planPrice : (planDetails?.firstMonthCents ?? planPrice)) / 100,
+					payer: { email: field('email')?.value.trim() || root.dataset.payerEmail || '' },
+				},
 				customization: {
 					paymentMethods: order
 						? { creditCard: 'all', debitCard: 'all', bankTransfer: 'all', maxInstallments: 12 }
-						: upgradeMethod === 'CARTAO'
+						: upgradeMethod === 'CARTAO' || isRenewal
 							? { creditCard: 'all', maxInstallments: 1 }
 							: upgradeMethod === 'PIX'
 								? { bankTransfer: 'all' }
@@ -420,23 +481,29 @@ if (found) {
 	/* Plan, step 2: paying creates the subscription. Card: authorized with the Brick's token, then the account page.
 	   Pix: the first month's code shows here and this page waits for it. */
 	async function payPlan({ selectedPaymentMethod, formData }: BrickSubmit) {
-		if (!planDetails && !upgradeMethod) return;
+		if (!planDetails && !upgradeMethod && !isRenewal) return;
 		payError.hidden = true;
-		const pix = selectedPaymentMethod === 'bank_transfer';
-		registrar('pagamento-iniciar', { metodo: selectedPaymentMethod, assinatura: true, troca: !!upgradeMethod });
-		const payment = { forma: pix ? 'PIX' : 'CARTAO', ...(pix ? {} : { cartao: { token: formData.token } }) };
+		const pix = !isRenewal && selectedPaymentMethod === 'bank_transfer';
+		registrar('pagamento-iniciar', { metodo: selectedPaymentMethod, assinatura: true, troca: !!upgradeMethod, renovacao: isRenewal });
+		const payment = { forma: pix ? 'PIX' : 'CARTAO', ...(pix ? {} : { cartao: { token: formData.token }, ...(planDetails?.coupon ? { firstPayment: { selectedPaymentMethod, formData } } : {}) }) };
 		try {
-			const response = upgradeMethod
-				? await fetch('/api/membros/trocar', {
+			const response = isRenewal
+				? await fetch('/api/membros/renewal', {
 						method: 'POST',
 						headers: { 'content-type': 'application/json', accept: 'application/json' },
-						body: JSON.stringify({ nivel: planLevel, ...payment }),
+						body: JSON.stringify({ cartao: { token: formData.token } }),
 					})
-				: await fetch('/api/membros', {
-						method: 'POST',
-						headers: { 'content-type': 'application/json', accept: 'application/json' },
-						body: JSON.stringify({ nivel: planLevel, ...planDetails, aceite: true, checkout: true, ...payment }),
-					});
+				: upgradeMethod
+					? await fetch('/api/membros/trocar', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json', accept: 'application/json' },
+							body: JSON.stringify({ nivel: planLevel, ...payment }),
+						})
+					: await fetch('/api/membros', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json', accept: 'application/json' },
+							body: JSON.stringify({ nivel: planLevel, ...planDetails, aceite: true, checkout: true, ...payment }),
+						});
 			const body = (await response.json().catch(() => null)) as { redirecionar?: string; pix?: Payment; jaMembro?: boolean } | null;
 			if (!response.ok || !body) {
 				const erro = erroDa(body);
@@ -449,7 +516,7 @@ if (found) {
 				showPayError('Este CPF já tem uma assinatura ativa. Se o e-mail for o cadastrado, enviamos um link de acesso.');
 				return;
 			}
-			registrar(upgradeMethod ? 'assinatura-troca' : 'assinatura-checkout', { nivel: planLevel, forma: pix ? 'PIX' : 'CARTAO' });
+			registrar(upgradeMethod ? 'assinatura-troca' : isRenewal ? 'assinatura-renovacao' : 'assinatura-checkout', { nivel: planLevel, forma: pix ? 'PIX' : 'CARTAO' });
 			if (pix && body.pix?.qrCode) {
 				planPix = true;
 				brick?.unmount();
@@ -457,8 +524,16 @@ if (found) {
 				showPix(body.pix);
 				return;
 			}
-			// the account page confirms it (?pago=): card subscription received, or the upgrade paid
-			location.assign(upgradeMethod ? '/membros/conta?pago=troca' : '/membros/conta?pago=cartao');
+			let destination = upgradeMethod ? '/conta?pago=troca' : isRenewal ? '/conta?pago=renovacao' : '/conta?pago=cartao';
+			if (body.redirecionar) {
+				try {
+					const parsed = new URL(body.redirecionar, location.origin);
+					if (parsed.origin === location.origin) destination = parsed.pathname + parsed.search;
+				} catch {
+					/* keep default destination */
+				}
+			}
+			location.assign(destination);
 		} catch {
 			showPayError('Sem conexão com a internet. Verifique sua rede e tente novamente.');
 			await startPayment(true);
@@ -512,11 +587,11 @@ if (found) {
 				const body = (await response.json()) as { membro: { status: string }; pix: Payment | null };
 				// an upgrading member is already active: only the new plan's Pix tells it was paid
 				if ((!upgradeMethod && body.membro.status === 'ATIVA') || body.pix?.status === 'APROVADO') {
-					return location.assign(upgradeMethod ? '/membros/conta?pago=troca' : '/membros/conta?pago=pix');
+					return location.assign(upgradeMethod ? '/conta?pago=troca' : '/conta?pago=pix');
 				}
 				if (body.pix?.status === 'EXPIRADO') {
 					// the subscription stays pending: the account page generates a new code
-					return location.assign('/membros/conta');
+					return location.assign('/conta');
 				}
 			}
 		} catch {
@@ -591,7 +666,7 @@ if (found) {
 
 	if (isPlan) {
 		$('[data-role="conteudo"]').hidden = false;
-		if (upgradeMethod) {
+		if (upgradeMethod || isRenewal) {
 			// the member is known: straight to the payment
 			planReady = true;
 			void startPayment();

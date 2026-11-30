@@ -59,7 +59,7 @@ export default defineConfig({
 		// `include` limita o bundle SSR aos glifos usados; adicione novos nomes aqui.
 		icon({
 			include: {
-				lucide: ['arrow-right', 'arrow-up-right', 'arrow-down', 'arrow-up', 'plus', 'minus', 'x', 'shopping-bag', 'chevron-left', 'chevron-right', 'pause', 'play', 'user-round', 'users', 'trophy', 'cup-soda', 'dices', 'user-plus', 'percent', 'credit-card', 'menu', 'search', 'refresh-cw', 'map-pin', 'calendar', 'clock', 'check', 'circle-alert', 'house', 'store', 'ticket'],
+				lucide: ['arrow-right', 'arrow-up-right', 'arrow-down', 'arrow-up', 'plus', 'minus', 'x', 'shopping-bag', 'chevron-left', 'chevron-right', 'pause', 'play', 'user-round', 'users', 'trophy', 'cup-soda', 'dices', 'user-plus', 'percent', 'credit-card', 'menu', 'search', 'refresh-cw', 'map-pin', 'calendar', 'clock', 'check', 'circle-alert', 'house', 'store', 'ticket', 'log-out', 'wallet'],
 				'simple-icons': ['whatsapp', 'pix'],
 			},
 		}),

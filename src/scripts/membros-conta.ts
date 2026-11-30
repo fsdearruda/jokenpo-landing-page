@@ -1,4 +1,4 @@
-/** /membros/conta in the browser: Pix renewal, plan change, subscription cancellation, and table/boardgame reservations. */
+/** /conta in the browser: Pix renewal, plan change, subscription cancellation, and table/boardgame reservations. */
 import { initBotId } from 'botid/client/core';
 
 type Pix = { status: string; valorCentavos: number; qrCode: string | null; qrCodeBase64: string | null; expiraEm: string | null };
@@ -124,28 +124,39 @@ if (root) {
 	});
 
 	const cancel = $<HTMLButtonElement>('[data-role="cancelar"]');
-	cancel?.addEventListener('click', async () => {
-		const notice = $('[data-role="cancelar-status"]')!;
-		cancel.disabled = true;
-		cancel.textContent = 'Cancelando...';
-		try {
-			const response = checkSession(await post('/api/membros/cancelar'));
-			const data = await readJson<{ erro?: { mensagem?: string } }>(response);
-			if (!response.ok) {
-				notice.textContent = data?.erro?.mensagem ?? 'Algo deu errado. Tente novamente.';
-				cancel.focus();
-				return;
+	const cancellation = $<HTMLDetailsElement>('[data-role="cancelar-assinatura"]');
+	const keepMembership = $<HTMLButtonElement>('[data-role="manter-assinatura"]');
+	const cancelStatus = $('[data-role="cancelar-status"]');
+	if (cancel && cancellation && keepMembership && cancelStatus) {
+		keepMembership.addEventListener('click', () => {
+			cancellation.open = false;
+			cancelStatus.textContent = '';
+			cancellation.querySelector('summary')?.focus();
+		});
+		cancel.addEventListener('click', async () => {
+			cancel.disabled = true;
+			keepMembership.disabled = true;
+			cancel.textContent = 'Cancelando…';
+			cancelStatus.textContent = 'Cancelando assinatura…';
+			try {
+				const response = checkSession(await post('/api/membros/cancelar'));
+				if (response.ok) {
+					cancelStatus.textContent = 'Assinatura cancelada.';
+					history.replaceState(history.state, '', '/conta#plano-titulo');
+					location.reload();
+					return;
+				}
+				const data = await readJson<{ erro?: { mensagem?: string } }>(response);
+				cancelStatus.textContent = data?.erro?.mensagem ?? 'Não foi possível cancelar. Tente novamente.';
+			} catch {
+				cancelStatus.textContent = 'Sem conexão com a internet. Verifique sua rede e tente novamente.';
 			}
-			notice.textContent = 'Assinatura cancelada.';
-			window.setTimeout(() => location.reload(), 2000);
-		} catch {
-			notice.textContent = 'Sem conexão com a internet. Verifique sua rede.';
-			cancel.focus();
-		} finally {
 			cancel.disabled = false;
-			cancel.textContent = 'Cancelar plano';
-		}
-	});
+			keepMembership.disabled = false;
+			cancel.textContent = 'Confirmar cancelamento';
+			if (cancellation.open) cancel.focus();
+		});
+	}
 
 	// Came back with an open Pix (or reloaded the page): show the code again
 	if (generate) void poll();
@@ -153,7 +164,30 @@ if (root) {
 		if (document.visibilityState === 'visible' && watching) void poll();
 	});
 
-	// Links to /membros/conta#reservar open the (collapsed) reservation form
+	const cardPending = $('[data-card-pending="true"]');
+	if (cardPending) {
+		let cardTimer: number | undefined;
+		const checkCardStatus = async () => {
+			window.clearTimeout(cardTimer);
+			try {
+				const response = checkSession(await post('/api/membros/estado'));
+				const data = response.ok ? await readJson<{ membro?: { status: string } }>(response) : null;
+				if (data?.membro && data.membro.status !== 'PENDENTE') {
+					location.reload();
+					return;
+				}
+			} catch {
+				/* offline: retry on the next tick */
+			}
+			if (document.visibilityState === 'visible') cardTimer = window.setTimeout(checkCardStatus, 5_000);
+		};
+		document.addEventListener('visibilitychange', () => {
+			if (document.visibilityState === 'visible') void checkCardStatus();
+		});
+		cardTimer = window.setTimeout(checkCardStatus, 5_000);
+	}
+
+	// Links to /conta#reservar open the (collapsed) reservation form
 	const reservationToggle = $<HTMLDetailsElement>('[data-role="reserva-abrir"]');
 	if (reservationToggle && location.hash === '#reservar') reservationToggle.open = true;
 	const reservationForm = $<HTMLFormElement>('[data-role="reserva-form"]');

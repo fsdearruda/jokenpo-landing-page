@@ -30,7 +30,7 @@ const target = parseTarget(
 );
 const afterLogin = () => {
 	const saved = parseTarget(Astro.cookies.get(RETURN_COOKIE)?.value);
-	if (!saved) return '/membros/conta';
+	if (!saved) return '/conta';
 	Astro.cookies.delete(RETURN_COOKIE, { path: '/membros' });
 	return returnUrl(saved);
 };
@@ -57,7 +57,7 @@ if (token && Astro.request.method === 'POST') {
 		expirado = true;
 	}
 } else if (!token && (await sessaoDoCookie(Astro.cookies.get(COOKIE_SESSAO)?.value).catch(() => null))) {
-	return Astro.redirect(target ? returnUrl(target) : '/membros/conta', 303);
+	return Astro.redirect(target ? returnUrl(target) : '/conta', 303);
 }
 ---
 
@@ -158,7 +158,7 @@ if (token && Astro.request.method === 'POST') {
 							<p class="form-error" id="c-email-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="completar-enviar">Enviar link de confirmação</button>
-						<button type="button" class="link-botao" data-role="voltar-login">Usar outro CPF ou e-mail</button>
+						<button type="button" class="text-action" data-role="voltar-login">Usar outro CPF ou e-mail</button>
 					</form>
 
 					<form class="form-panel painel" data-role="cadastrar" novalidate hidden>
@@ -186,13 +186,13 @@ if (token && Astro.request.method === 'POST') {
 							<p class="form-error" id="n-telefone-erro"></p>
 						</div>
 						<button type="submit" class="button button-yellow form-submit" data-role="cadastrar-enviar">Enviar link de confirmação</button>
-						<button type="button" class="link-botao" data-role="voltar-cadastro">Voltar ao login</button>
+						<button type="button" class="text-action" data-role="voltar-cadastro">Voltar ao login</button>
 					</form>
 
 					<div class="form-panel painel" data-role="enviado" hidden>
 						<h1 tabindex="-1" data-role="enviado-titulo">Confira seu e-mail</h1>
 						<p data-role="enviado-texto" role="status"></p>
-						<button type="button" class="link-botao" data-role="reenviar">Enviar de novo ou usar outro e-mail/CPF</button>
+						<button type="button" class="text-action" data-role="reenviar">Enviar de novo ou usar outro e-mail/CPF</button>
 					</div>
 				</>
 			)
@@ -241,15 +241,4 @@ if (token && Astro.request.method === 'POST') {
 		display: none;
 	}
 
-	.link-botao {
-		min-block-size: 44px;
-		padding: 0;
-		border: 0;
-		background: none;
-		color: var(--ink);
-		font: 600 0.875rem/1 var(--font-body);
-		text-decoration: underline;
-		text-underline-offset: 3px;
-		cursor: pointer;
-	}
 </style>

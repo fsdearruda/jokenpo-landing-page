@@ -73,7 +73,7 @@ O site só mostra e recebe pedidos.
   estoque, o pedido é recusado. O cliente acompanha na sacola.
   Se o PC passar de 6 h sem mandar estoque (ou 30 min conectado com o estoque recusado), ou com `PEDIDOS_NO_SITE=false`, a sacola manda o pedido pelo WhatsApp.
 
-- **`/membros`**: assinatura mensal (planos vindos do PDV) no cartão recorrente ou Pix todo mês, e `/membros/conta`
+- **`/membros`**: assinatura mensal (planos vindos do PDV) no cartão recorrente ou Pix todo mês, e `/conta`
   (link por e-mail) para pagar o Pix do mês ou cancelar. Inscrições, consumação e desconto são usados no PDV.
 
 O PC da loja só faz chamadas de saída (rotas `/api/pdv-sync/*`, assinadas com HMAC); o site guarda uma cópia do

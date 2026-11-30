@@ -7,6 +7,7 @@ import { createHash, createHmac } from 'node:crypto';
 
 const PIX_DISCOUNT_BP = 500;
 const pixPrice = (cents) => Math.round(cents * (1 - PIX_DISCOUNT_BP / 10_000));
+const couponTotal = (cents, bp) => Math.max(1, cents - Math.round((cents * bp) / 10_000));
 const hashCpf = (cpf) => createHash('sha256').update(String(cpf).replace(/\D/g, '')).digest('hex');
 
 const products = [
@@ -54,7 +55,7 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 		const response = await fetch(siteUrl + path, {
 			method,
 			body: method === 'GET' ? undefined : body,
-			headers: { 'content-type': 'application/json', 'x-pdv-timestamp': ts, 'x-pdv-assinatura': signature, 'x-pdv-versao': '4' },
+			headers: { 'content-type': 'application/json', 'x-pdv-timestamp': ts, 'x-pdv-assinatura': signature, 'x-pdv-versao': '6' },
 		});
 		const text = await response.text();
 		if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 200)}`);
@@ -75,7 +76,7 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 				atualizadoEm: now,
 				conteudo: { nomeSite: null, descricao: `${p.nome}. Produto de teste do sandbox.`, slug: p.produtoId.slice(2), destaque: false, fotos: [], ordemGrupo: null },
 			})),
-			loja: { acrescimoCartaoBp: 0, descontoPixBp: PIX_DISCOUNT_BP, planos: plans },
+			loja: { acrescimoCartaoBp: 0, descontoPixBp: PIX_DISCOUNT_BP, planos: plans, coupons: [{ code: 'JOKENPO10', discountBp: 1000 }] },
 			// what is left in each paid member's cycle (the real PDV counts entries and credit used at the counter)
 			saldosAssinaturas: Object.entries(state.subscriptions).map(([assinaturaId, sub]) => {
 				const plan = plans[sub.nivel - 1];
@@ -102,9 +103,12 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 		for (const event of eventos) {
 			if (event.tipo === 'PEDIDO_CRIADO') {
 				const number = ++state.number;
-				const pixTotal = event.payload.itens.reduce((sum, item) => sum + pixPrice(priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
-				const fullTotal = event.payload.itens.reduce((sum, item) => sum + (priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
-				state.orders[event.pedidoId] = { number, pixTotal, fullTotal };
+				const basePix = event.payload.itens.reduce((sum, item) => sum + pixPrice(priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
+				const baseFull = event.payload.itens.reduce((sum, item) => sum + (priceOf[item.produtoId] ?? item.precoUnitarioCentavos) * item.quantidade, 0);
+				const couponBp = event.payload.couponBp ?? null;
+				const pixTotal = couponBp ? couponTotal(basePix, couponBp) : basePix;
+				const fullTotal = couponBp ? couponTotal(baseFull, couponBp) : baseFull;
+				state.orders[event.pedidoId] = { number, pixTotal, fullTotal, couponBp };
 				results.push({
 					eventoId: event.id,
 					status: 'APLICADO',
@@ -114,7 +118,8 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 			} else if (event.tipo === 'PAGAMENTO_APROVADO') {
 				const order = state.orders[event.pedidoId];
 				// Pix pays the Pix total; card and Mercado Pago balance pay the full price
-				const ok = order && event.payload.valorCentavos >= (event.payload.metodo === 'PIX' ? order.pixTotal : order.fullTotal);
+				const expected = order ? (event.payload.metodo === 'PIX' ? order.pixTotal : order.fullTotal) : 0;
+				const ok = Boolean(order) && (order.couponBp ? event.payload.valorCentavos === expected : event.payload.valorCentavos >= expected);
 				results.push(
 					ok
 						? { eventoId: event.id, status: 'APLICADO', pedido: { pedidoId: event.pedidoId, numeroPdv: order.number, status: 'PAGO', validoAte: null, motivo: null, totalPixCentavos: null } }

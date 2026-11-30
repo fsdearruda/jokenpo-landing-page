@@ -1,3 +1,5 @@
+import { COUPON_ORDER_CONTRACT, couponError, readCoupon, releaseOrderCoupon, reserveCoupon } from '../coupons';
+import { couponTotal } from './sync';
 import { randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import { sql } from '../db';
@@ -42,6 +44,7 @@ type LinhaPedido = {
 	status: StatusPedido;
 	itens: PedidoPublico['itens'];
 	total_centavos: number;
+	coupon_bp: number | null;
 	nome_contato: string;
 	telefone_contato: string;
 	email_contato: string | null;
@@ -155,6 +158,7 @@ const publico = (p: LinhaPedido, aceitaPagamentoOnline = false): PedidoPublico =
 	motivo: naoPago ? MOTIVO_NAO_PAGO : naoConfirmado ? 'A loja não confirmou a tempo' : p.motivo,
 	criadoEm: p.criado_em.toISOString(),
 	descontoPixBp: p.desconto_pix_bp,
+	couponBp: p.coupon_bp,
 	totalPixCentavos: p.total_pix_centavos,
 	pagavelOnline: !vencido && pagavelOnline(p, aceitaPagamentoOnline),
 	pagarAte: p.status === 'AGUARDANDO_PAGAMENTO' ? new Date(p.criado_em.getTime() + MINUTOS_PARA_PAGAR * 60_000).toISOString() : null,
@@ -188,7 +192,7 @@ class CloudPdv implements PdvClient {
 	 * Checkout: creates the order waiting for payment (no event for the store PC yet; it goes with the approved
 	 * payment, see pagamentos.ts `aprovar`). The units are held on the site for MINUTOS_PARA_PAGAR.
 	 */
-	async criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string; accountRequested?: boolean }): Promise<PedidoPublico> {
+	async criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string; accountRequested?: boolean; coupon?: { code: unknown; customer: string } }): Promise<PedidoPublico> {
 		const { nome, telefone, email, quantidades } = validarPedido(input);
 		const ids = [...quantidades.keys()];
 		const ipHash = origem?.ipHash ?? null;
@@ -251,11 +255,19 @@ class CloudPdv implements PdvClient {
 				return { produtoId, descricao: p.nome, quantidade, precoUnitarioCentavos: p.preco_centavos, totalCentavos: p.preco_centavos * quantidade };
 			});
 			const id = randomUUID();
-			const total = itens.reduce((s, i) => s + i.totalCentavos, 0);
+			const baseTotal = itens.reduce((s, i) => s + i.totalCentavos, 0);
 			// O desconto no Pix do momento fica no pedido: se a loja mudar depois, o cliente paga o que viu
 			const descontoPixBp = sync?.desconto_pix_bp ?? null;
 			// Pix total item by item, the same rule as the PDV (`totalPix`)
-			const totalPix = itens.reduce((sum, i) => sum + pixPrice(i.precoUnitarioCentavos, { descontoPixBp: descontoPixBp ?? 0 }) * i.quantidade, 0);
+			const basePix = itens.reduce((sum, i) => sum + pixPrice(i.precoUnitarioCentavos, { descontoPixBp: descontoPixBp ?? 0 }) * i.quantidade, 0);
+			const requestCoupon = origem?.coupon;
+			if (requestCoupon && (sync?.versao_pdv ?? 0) < COUPON_ORDER_CONTRACT) {
+				throw couponError('Cupons temporariamente indisponíveis. Tente novamente ou deixe o campo em branco.');
+			}
+			const coupon = requestCoupon ? await readCoupon(tx, requestCoupon.code) : null;
+			if (coupon && requestCoupon) await reserveCoupon(tx, coupon, requestCoupon.customer, { orderId: id });
+			const total = coupon ? couponTotal(baseTotal, coupon.discountBp) : baseTotal;
+			const totalPix = coupon ? couponTotal(basePix, coupon.discountBp) : basePix;
 			// A member's order is listed on their subscription page (matched by e-mail, kept after the contact is masked)
 			const [membro] = await tx<{ id: string }[]>`
 				SELECT id FROM membro WHERE email <> '' AND lower(email) = lower(${email}) ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
@@ -265,8 +277,8 @@ class CloudPdv implements PdvClient {
 				: await tx<{ id: string }[]>`SELECT id FROM pdv_customer WHERE email IS NOT NULL AND lower(email) = lower(${email}) LIMIT 1`;
 			const accountEmail = membro || customer || origem?.accountRequested ? email.toLowerCase() : null;
 			const [pedido] = await tx<LinhaPedido[]>`
-				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos, membro_id, conta_email)
-				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix}, ${membro?.id ?? null}, ${accountEmail})
+				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos, membro_id, conta_email, coupon_bp)
+				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix}, ${membro?.id ?? null}, ${accountEmail}, ${coupon?.discountBp ?? null})
 				RETURNING *`;
 			return publico(pedido);
 		});
@@ -300,6 +312,7 @@ export async function enfileirarPedido(tx: Tx, pedidoId: string): Promise<string
 			nomeContato: p.nome_contato,
 			telefoneContato: p.telefone_contato,
 			...(p.desconto_pix_bp !== null ? { descontoPixBp: p.desconto_pix_bp } : {}),
+			...(p.coupon_bp !== null ? { couponBp: p.coupon_bp } : {}),
 		})})
 		RETURNING id`;
 	await tx`UPDATE pdv_pedido SET evento_id = ${evento.id} WHERE id = ${p.id}`;
@@ -536,8 +549,8 @@ export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv:
 	return sql().begin(async (tx) => {
 		let estornar = 0;
 		for (const r of resultados) {
-			const [antes] = await tx<{ aplicado_em: Date | null; tipo: string; payload: Record<string, unknown> }[]>`
-				SELECT aplicado_em, tipo, payload FROM pdv_evento WHERE id = ${r.eventoId} FOR UPDATE`;
+			const [antes] = await tx<{ aplicado_em: Date | null; tipo: string; pedido_id: string | null; payload: Record<string, unknown> }[]>`
+				SELECT aplicado_em, tipo, pedido_id, payload FROM pdv_evento WHERE id = ${r.eventoId} FOR UPDATE`;
 			if (!antes) continue;
 			await tx`UPDATE pdv_evento SET aplicado_em = coalesce(aplicado_em, now()), resultado = ${tx.json(r as unknown as postgres.JSONValue)} WHERE id = ${r.eventoId}`;
 			if (antes.tipo === 'RESERVA_CRIADA' && r.status === 'RECUSADO' && !antes.aplicado_em) {
@@ -554,6 +567,7 @@ export async function confirmarEventos(resultados: ResultadoEvento[], versaoPdv:
 					UPDATE mp_pagamento SET status = 'ESTORNAR', motivo = ${`A loja recusou: ${r.motivo}`}, atualizado_em = now()
 					WHERE evento_id = ${r.eventoId} AND status = 'APROVADO'`;
 				estornar += marcados.count;
+				if (marcados.count > 0 && antes.pedido_id) await releaseOrderCoupon(tx, antes.pedido_id);
 				// O "pago" daqui foi otimista (gravado na aprovação): a situação do PDV vale, mesmo voltando para
 				// "pagamento pendente" (ex.: a loja já recebia na comanda). Pagamento repetido: continua pago.
 				if (r.pedido && r.pedido.status !== 'PAGO') {

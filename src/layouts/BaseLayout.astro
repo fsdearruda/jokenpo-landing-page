@@ -348,6 +348,23 @@ function jsonForScript(value: unknown) {
 		</div>
 		<TabBar />
 		<Analytics />
+		<script>
+			import { currentSession } from '../scripts/session';
+
+			const updateAccountLinks = async () => {
+				const session = await currentSession();
+				const signedIn = session && (session.cliente || session.membro);
+				for (const label of document.querySelectorAll<HTMLElement>('[data-account-link]')) {
+					const link = label.closest('a');
+					if (session && link) link.href = signedIn ? '/conta' : '/membros/entrar';
+					label.textContent = session && !signedIn ? 'Entrar' : label === link ? 'Minha conta' : 'Conta';
+				}
+			};
+			void updateAccountLinks();
+			window.addEventListener('pageshow', (event) => {
+				if (event.persisted) location.reload();
+			});
+		</script>
 	</body>
 </html>
 

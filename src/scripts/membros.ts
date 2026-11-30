@@ -3,12 +3,11 @@
  * and points to Minha conta; the other plans point to the plan change there. A member waiting for the first payment
  * gets the account link too.
  */
-type Session = { membro: { nivel: number; status: 'PENDENTE' | 'ATIVA' | 'CANCELADA' } | null };
+import { currentSession } from './session';
 
 const root = document.querySelector<HTMLElement>('.membros');
 if (root) {
-	fetch('/api/membros/sessao', { headers: { accept: 'application/json' } })
-		.then((response) => (response.ok ? (response.json() as Promise<Session>) : null))
+	currentSession()
 		.then((data) => {
 			const member = data?.membro;
 			if (!member || member.status === 'CANCELADA') return;
@@ -31,10 +30,10 @@ if (root) {
 				if (card === own) {
 					card.classList.add('is-current');
 					action.textContent = 'Seu plano · Ver minha conta';
-					action.href = '/membros/conta';
+					action.href = '/conta';
 				} else {
 					action.textContent = `Mudar para ${card.dataset.planName}`;
-					action.href = '/membros/conta#troca-titulo';
+					action.href = '/conta#troca-titulo';
 				}
 			}
 		})

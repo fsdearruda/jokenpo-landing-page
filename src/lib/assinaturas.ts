@@ -1,3 +1,5 @@
+import { reserveCoupon } from './coupons';
+import { couponTotal, type SiteCouponConfig } from './pdv/sync';
 /**
  * Assinatura de membro feita no site: cadastro, link "minha assinatura", Pix mensal, cancelamento e lembretes.
  * O PDV é o dono dos planos e do uso (inscrições, consumação e desconto); o pagamento passa por src/lib/pagamentos.ts.
@@ -7,7 +9,7 @@ import { sql } from './db';
 import { enviarEmail } from './email';
 import { membroPrincipal, podePagarPix, precisaLembrete, type DadosAssinatura } from './membros';
 import { alterarValorAssinaturaMp, buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, ErroMercadoPago, mercadoPagoConfigurado } from './mp/cliente';
-import { cancelarPixAntigos, novoPix, registrarCancelamento, type PixPublico } from './pagamentos';
+import { cancelarPixAntigos, chargeFirstMembershipCard, novoPix, registrarCancelamento, type DadosPagamento, type PixPublico } from './pagamentos';
 import type { PlanoFoto } from './pdv/sync';
 import { PdvError } from './pdv/types';
 import { abrirSessao, criarLinkDeLogin, DIAS_DO_LINK_LONGO, faxinaDeAcesso, pedirLinkDeLogin, type CookieSessao, type Sessao } from './sessao-membro';
@@ -30,6 +32,12 @@ export type Membro = {
 	email: string;
 	pagoAte: string | null;
 	mpLink: string | null;
+	/** True when a discounted first-month card signup is active and needs recurring card authorization. */
+	renewalPending: boolean;
+	/** True when a discounted first-month card charge is currently in review at Mercado Pago. */
+	initialCardPending: boolean;
+	/** Coupon discount in basis points applied to the unpaid first month, if any. */
+	initialCouponBp: number | null;
 	/** What the store PC last reported as left this cycle; null = not reported (or no running cycle). */
 	saldo: SaldoMembro | null;
 	/** Plan change in progress: upgrade waiting for its payment (`imediata`) or downgrade at the next renewal. */
@@ -41,12 +49,15 @@ export type SaldoMembro = {
 };
 type LinhaMembro = {
 	id: string; nivel: number; forma: Membro['forma']; status: Membro['status']; nome: string; cpf: string; email: string; telefone: string;
-	mp_assinatura: string | null; mp_link: string | null; pago_ate: Date | null; lembrete_em: Date | null; criado_em: Date;
+	initial_coupon_bp: number | null; initial_card_pending: boolean; renewable_from: Date | null; mp_assinatura: string | null; mp_link: string | null; pago_ate: Date | null; lembrete_em: Date | null; criado_em: Date;
 	saldo: Omit<SaldoMembro, 'atualizadoEm'> | null; saldo_em: Date | null; nivel_pendente: number | null; troca_imediata: boolean;
 };
 const paraMembro = (m: LinhaMembro): Membro => ({
 	id: m.id, nivel: m.nivel, forma: m.forma, status: m.status, nome: m.nome, email: m.email,
 	pagoAte: m.pago_ate?.toISOString() ?? null, mpLink: m.status === 'PENDENTE' ? m.mp_link : null,
+	renewalPending: m.forma === 'CARTAO' && m.status === 'ATIVA' && !m.mp_assinatura,
+	initialCardPending: m.forma === 'CARTAO' && m.status === 'PENDENTE' && m.initial_card_pending,
+	initialCouponBp: !m.pago_ate ? m.initial_coupon_bp : null,
 	// a balance of a cycle that has already ended is not shown
 	saldo: m.saldo && m.saldo_em && new Date(m.saldo.cicloFim) > new Date() ? { ...m.saldo, atualizadoEm: m.saldo_em.toISOString() } : null,
 	troca: m.nivel_pendente ? { nivel: m.nivel_pendente, imediata: m.troca_imediata } : null,
@@ -83,6 +94,7 @@ export async function verificarCadastro(d: DadosAssinatura): Promise<{ ok: true 
 export async function assinar(
 	d: DadosAssinatura,
 	pagamento?: { cardToken?: string },
+	discount?: { coupon: SiteCouponConfig; customer: string; firstPayment?: Exclude<DadosPagamento, { meio: 'pix' }> },
 ): Promise<{ redirecionar: string; sessao: CookieSessao; pix?: PixPublico } | { jaMembro: true }> {
 	const { planos, assinaturaOnline } = await planosDoSite();
 	const plano = planos.find((p) => p.nivel === d.nivel);
@@ -96,15 +108,16 @@ export async function assinar(
 	// Cadastro anterior que não chegou a pagar (desistiu no meio): sai, para não ficarem dois pagáveis
 	const pendentes = await db<LinhaMembro[]>`SELECT * FROM membro WHERE cpf = ${d.cpf} AND status = 'PENDENTE'`;
 	for (const p of pendentes) {
+		if (p.initial_card_pending) throw new PdvError('STATUS_INVALIDO', 'Seu primeiro pagamento ainda está em análise. Acompanhe em Minha conta.', 409);
 		if (p.mp_assinatura) await cancelarAssinaturaMp(p.mp_assinatura).catch(() => {}); // pendente no Mercado Pago: nada foi cobrado
 		await cancelarPixAntigos({ membroId: p.id });
 		await registrarCancelamento(p.id, 'Substituída por um cadastro novo');
 	}
 	const id = randomUUID();
-	const conta = `${SITE_URL}/membros/conta`;
+	const conta = `${SITE_URL}/conta`;
 	// Card on the checkout page: authorize first, so a refused card leaves no half-made subscription behind
 	let authorizedId: string | null = null;
-	if (d.forma === 'CARTAO' && pagamento) {
+	if (d.forma === 'CARTAO' && pagamento && !discount) {
 		if (!pagamento.cardToken) throw new PdvError('DADOS_INVALIDOS', 'Dados do cartão incompletos. Tente novamente.', 400);
 		try {
 			const a = await criarAssinaturaCartao({
@@ -127,11 +140,31 @@ export async function assinar(
 			throw error;
 		}
 	}
-	await db`
-		INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone, mp_assinatura)
-		VALUES (${id}, ${d.nivel}, ${d.forma}, ${d.nome}, ${d.cpf}, ${d.email}, ${d.telefone}, ${authorizedId})`;
+	if (discount && (!pagamento || (d.forma === 'CARTAO' && !discount.firstPayment))) {
+		throw new PdvError('DADOS_INVALIDOS', 'Escolha uma forma de pagamento válida para usar o cupom.', 400);
+	}
+	await db.begin(async (tx) => {
+		if (discount) await reserveCoupon(tx, discount.coupon, discount.customer, { memberId: id });
+		await tx`
+			INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone, mp_assinatura, initial_coupon_bp, initial_card_pending)
+			VALUES (${id}, ${d.nivel}, ${d.forma}, ${d.nome}, ${d.cpf}, ${d.email}, ${d.telefone}, ${authorizedId},
+				${discount?.coupon.discountBp ?? null}, ${!!discount?.firstPayment})`;
+	});
 	let destino = conta;
-	if (d.forma === 'CARTAO' && !pagamento) {
+	const firstMonthCents = discount ? couponTotal(plano.precoCentavos, discount.coupon.discountBp) : plano.precoCentavos;
+	if (discount?.firstPayment) {
+		try {
+			const firstChargeStatus = await chargeFirstMembershipCard(id, d.email, firstMonthCents, plano.nome, discount.firstPayment);
+			destino = firstChargeStatus === 'APROVADO' ? `${conta}?pago=cartao-cupom` : `${conta}?pago=cartao-analise`;
+		} catch (error) {
+			const [savedPayment] = await db<{ id: string }[]>`SELECT id FROM mp_pagamento WHERE membro_id = ${id} LIMIT 1`;
+			if (!savedPayment || (error instanceof PdvError && error.status === 402)) {
+				await registrarCancelamento(id, error instanceof PdvError && error.status === 402 ? 'Cartão recusado' : 'Falha na cobrança inicial');
+			}
+			throw error;
+		}
+	}
+	if (d.forma === 'CARTAO' && !pagamento && !discount) {
 		const a = await criarAssinaturaCartao({
 			ref: { tipo: 'ASSINATURA', id },
 			valorCentavos: plano.precoCentavos,
@@ -150,11 +183,17 @@ export async function assinar(
 		const [linha] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
 		pix = await pixDaMensalidade(paraMembro(linha));
 	}
+	const priceSummary = discount
+		? `Olá, ${primeiroNome(d.nome)}! Sua assinatura do plano ${plano.nome} (1º mês por ${brl(firstMonthCents)} com cupom; depois ${brl(plano.precoCentavos)}/mês) foi registrada.`
+		: `Olá, ${primeiroNome(d.nome)}! Sua assinatura do plano ${plano.nome} (${brl(plano.precoCentavos)}/mês) foi registrada.`;
+	const methodSummary = d.forma === 'CARTAO'
+		? discount
+			? 'Assim que o pagamento do 1º mês for aprovado, seu plano começa a valer e você poderá ativar a renovação automática no cartão em Minha conta.'
+			: 'Assim que o Mercado Pago aprovar o cartão, seu mês começa a valer. No balcão, basta informar seu nome ou CPF.'
+		: 'Falta pagar o Pix do primeiro mês para ativar. Nos próximos meses, enviaremos o Pix por e-mail antes do vencimento.';
 	await avisar(d.email, `Sua assinatura ${plano.nome} na Jokenpo`, [
-		`Olá, ${primeiroNome(d.nome)}! Sua assinatura do plano ${plano.nome} (${brl(plano.precoCentavos)}/mês) foi registrada.`,
-		d.forma === 'CARTAO'
-			? 'Assim que o Mercado Pago aprovar o cartão, seu mês começa a valer. No balcão, basta informar seu nome ou CPF.'
-			: 'Falta pagar o Pix do primeiro mês para ativar. Nos próximos meses, enviaremos o Pix por e-mail antes do vencimento.',
+		priceSummary,
+		methodSummary,
 		'Para acompanhar, pagar ou cancelar sua assinatura, entre pelo link abaixo:',
 		await criarLinkDeLogin(d.email, DIAS_DO_LINK_LONGO * 86_400_000),
 		`O link funciona uma única vez e expira em ${DIAS_DO_LINK_LONGO} dias. Depois, é só pedir um novo em ${SITE_URL}/membros/entrar.`,
@@ -219,10 +258,16 @@ export async function pixDaMensalidade(m: Membro): Promise<PixPublico> {
 	return novoPix(
 		{ membroId: id },
 		{
-			valorCentavos: plano.precoCentavos,
+			valorCentavos: !linha.pago_ate && linha.initial_coupon_bp ? couponTotal(plano.precoCentavos, linha.initial_coupon_bp) : plano.precoCentavos,
 			email: linha.email,
 			descricao: `Jokenpo · ${plano.nome} (mensalidade)`,
-			conferir: async (tx) => conferir((await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`)[0]),
+			conferir: async (tx) => {
+				const [current] = await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
+				conferir(current);
+				if (linha.initial_coupon_bp && !linha.pago_ate && current.pago_ate) {
+					throw new PdvError('STATUS_INVALIDO', 'O primeiro mês já foi pago. Atualize a página.', 409);
+				}
+			},
 		},
 	);
 }
@@ -280,7 +325,7 @@ export async function trocarPlano(m: Membro, nivel: number, pagamento?: { forma:
 				valorCentavos: alvo.precoCentavos,
 				email: linha.email,
 				motivo: `Jokenpo · ${alvo.nome}`,
-				voltarPara: `${SITE_URL}/membros/conta`,
+				voltarPara: `${SITE_URL}/conta`,
 				cardToken: pagamento.cardToken,
 			});
 			if (a.status !== 'authorized') {
@@ -300,7 +345,7 @@ export async function trocarPlano(m: Membro, nivel: number, pagamento?: { forma:
 			WHERE id = ${linha.id}`;
 		// the old card subscription stops; its "cancelled" notice is ignored (no longer the member's, see pagamentos.ts)
 		if (antigo) await cancelarAssinaturaMp(antigo).catch((error) => console.error('[assinaturas] assinatura antiga não cancelou', antigo, error instanceof Error ? error.message : error));
-		return { redirecionar: `${SITE_URL}/membros/conta` };
+		return { redirecionar: `${SITE_URL}/conta` };
 	}
 	// Pix: an open renewal Pix (old price) gives way to the new plan's
 	if (await cancelarPixAntigos({ membroId: linha.id })) {
@@ -312,6 +357,64 @@ export async function trocarPlano(m: Membro, nivel: number, pagamento?: { forma:
 		{ valorCentavos: alvo.precoCentavos, email: linha.email, descricao: `Jokenpo · ${alvo.nome} (troca de plano)`, conferir: async () => {} },
 	);
 	return { pix };
+}
+
+/**
+ * Authorizes recurring monthly card charges at Mercado Pago for an active card member whose discounted first month
+ * was paid separately. Schedules the first recurring charge for `pago_ate` if still in the future.
+ */
+export async function activateCardRenewal(m: Membro, cardToken: string | undefined): Promise<{ redirecionar: string }> {
+	const db = sql();
+	const [linha] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${m.id}`;
+	if (!linha || linha.status !== 'ATIVA') {
+		throw new PdvError('STATUS_INVALIDO', 'Sua assinatura ainda não está ativa.', 409);
+	}
+	if (linha.forma !== 'CARTAO') {
+		throw new PdvError('STATUS_INVALIDO', 'Esta assinatura é paga via Pix.', 409);
+	}
+	if (linha.mp_assinatura) {
+		return { redirecionar: '/conta?pago=renovacao' };
+	}
+	if (!cardToken) {
+		throw new PdvError('DADOS_INVALIDOS', 'Dados do cartão incompletos. Tente novamente.', 400);
+	}
+	const { planos, assinaturaOnline } = await planosDoSite();
+	const plano = planos.find((p) => p.nivel === nivelDaRenovacao(linha));
+	if (!assinaturaOnline || !plano) {
+		throw new PdvError('STATUS_INVALIDO', 'A assinatura pelo site está pausada. Fale com a loja.', 503);
+	}
+	const startDate = linha.pago_ate && linha.pago_ate.getTime() > Date.now() + 5 * 60_000 ? linha.pago_ate : undefined;
+	let authorizedId: string;
+	try {
+		const subscription = await criarAssinaturaCartao({
+			ref: { tipo: 'ASSINATURA', id: linha.id },
+			valorCentavos: plano.precoCentavos,
+			email: linha.email,
+			motivo: `Jokenpo · ${plano.nome}`,
+			voltarPara: `${SITE_URL}/conta`,
+			cardToken,
+			startDate,
+		});
+		if (subscription.status !== 'authorized') {
+			await cancelarAssinaturaMp(subscription.id).catch(() => {});
+			throw new PdvError('PAGAMENTO_RECUSADO', 'Cartão recusado. Confira os dados ou use outro cartão.', 402);
+		}
+		authorizedId = subscription.id;
+	} catch (error) {
+		if (error instanceof ErroMercadoPago && error.status >= 400 && error.status < 500) {
+			throw new PdvError('PAGAMENTO_RECUSADO', 'Cartão recusado. Confira os dados ou use outro cartão.', 402);
+		}
+		throw error;
+	}
+	const updated = await db<{ id: string }[]>`
+		UPDATE membro SET mp_assinatura = ${authorizedId}, mp_link = NULL, atualizado_em = now()
+		WHERE id = ${linha.id} AND status = 'ATIVA' AND forma = 'CARTAO' AND mp_assinatura IS NULL
+		RETURNING id`;
+	if (updated.length === 0) {
+		await cancelarAssinaturaMp(authorizedId).catch(() => {});
+		throw new PdvError('STATUS_INVALIDO', 'A assinatura mudou de estado. Atualize a página.', 409);
+	}
+	return { redirecionar: '/conta?pago=renovacao' };
 }
 
 /** Cancelamento pelo próprio membro (tão fácil quanto assinar). Cartão: cancela no Mercado Pago primeiro. */
@@ -368,10 +471,13 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 			SELECT id FROM membro m WHERE status IN ('PENDENTE', 'CANCELADA') AND pago_ate IS NULL AND criado_em < now() - interval '30 days'
 				AND NOT EXISTS (SELECT 1 FROM mp_pagamento p WHERE p.membro_id = m.id AND p.status <> 'EXPIRADO')
 				AND NOT EXISTS (SELECT 1 FROM pdv_evento e WHERE e.membro_id = m.id)
-		), pix AS (DELETE FROM mp_pagamento WHERE membro_id IN (SELECT id FROM alvo))
+		), pix AS (DELETE FROM mp_pagamento WHERE membro_id IN (SELECT id FROM alvo)),
+		coupons AS (DELETE FROM site_coupon_redemption WHERE member_id IN (SELECT id FROM alvo) AND redeemed_at IS NULL)
 		DELETE FROM membro WHERE id IN (SELECT id FROM alvo)`;
 	const candidatos = await db<LinhaMembro[]>`
-		SELECT * FROM membro WHERE forma = 'PIX' AND status = 'ATIVA' AND pago_ate IS NOT NULL
+		SELECT * FROM membro
+		WHERE (forma = 'PIX' OR (forma = 'CARTAO' AND mp_assinatura IS NULL))
+			AND status = 'ATIVA' AND pago_ate IS NOT NULL
 			AND pago_ate < now() + interval '6 days' AND pago_ate > now() - interval '11 days'`;
 	let lembretes = 0;
 	const { planos } = await planosDoSite();
@@ -379,12 +485,32 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 		if (!precisaLembrete({ pagoAte: m.pago_ate, lembreteEm: m.lembrete_em }, agora)) continue;
 		const plano = planos.find((p) => p.nivel === nivelDaRenovacao(m));
 		const venceu = m.pago_ate! < agora;
+		const isCardRenewal = m.forma === 'CARTAO';
+		const subject = isCardRenewal
+			? venceu
+				? 'Ative sua renovação no cartão | Jokenpo'
+				: 'Ative sua renovação automática | Jokenpo'
+			: venceu
+				? 'Sua assinatura venceu | Jokenpo'
+				: 'Seu Pix de renovação | Jokenpo';
+		const intro = isCardRenewal
+			? venceu
+				? `Olá, ${primeiroNome(m.nome)}. Seu primeiro mês na Jokenpo venceu em ${data(m.pago_ate!)}.`
+				: `Olá, ${primeiroNome(m.nome)}. Seu primeiro mês na Jokenpo termina em ${data(m.pago_ate!)}.`
+			: venceu
+				? `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo venceu em ${data(m.pago_ate!)}.`
+				: `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo termina em ${data(m.pago_ate!)}.`;
+		const actionLine = isCardRenewal
+			? plano
+				? `Para continuar no plano ${plano.nome} (${brl(plano.precoCentavos)}/mês), ative a renovação automática no cartão em Minha conta pelo link abaixo:`
+				: 'Para continuar, ative a renovação automática no cartão pelo link abaixo:'
+			: plano
+				? `Para continuar no plano ${plano.nome} (${brl(plano.precoCentavos)}/mês), gere o Pix pelo link abaixo:`
+				: 'Para continuar, gere o Pix pelo link abaixo:';
 		try {
-			await avisar(m.email, venceu ? 'Sua assinatura venceu | Jokenpo' : 'Seu Pix de renovação | Jokenpo', [
-				venceu
-					? `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo venceu em ${data(m.pago_ate!)}.`
-					: `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo termina em ${data(m.pago_ate!)}.`,
-				plano ? `Para continuar no plano ${plano.nome} (${brl(plano.precoCentavos)}/mês), gere o Pix pelo link abaixo:` : 'Para continuar, gere o Pix pelo link abaixo:',
+			await avisar(m.email, subject, [
+				intro,
+				actionLine,
 				await criarLinkDeLogin(m.email, DIAS_DO_LINK_LONGO * 86_400_000),
 				`O link funciona uma única vez e expira em ${DIAS_DO_LINK_LONGO} dias. Se você já pagou na loja, desconsidere esta mensagem. Para parar de renovar, cancele na mesma página.`,
 			]);

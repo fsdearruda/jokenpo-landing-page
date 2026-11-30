@@ -1,8 +1,8 @@
 {
 	"origem": "larissarruda/jokenpo-pdv",
-	"commit": "fe334fa8b85c0ea811f43be109cec6e83a8ec355",
+	"commit": "4800a9fc4e515d123a50a956e4afadfbcaff2ee1",
 	"arquivos": {
-		"src/lib/pdv/sync.ts": "5b093fff62108e01b0501e9b4afb1636443d2567639589658789418b6b482a55",
+		"src/lib/pdv/sync.ts": "ed1f10d3e2f5ed8b843d5a0775c3661e34f5ca3bf7043b90b5c25a7c4533d3b0",
 		"contract-fixtures/README.md": "3e34a4ca98959aa99ad03d727dd1a68574b8ce9b1626c6c8648e5a9aa7389a3d",
 		"contract-fixtures/ack.json": "2a389f99d5e671c177c5aa0db257ddea5cb7f82ce846bf264fd5af6e2a6324d0",
 		"contract-fixtures/envio-estoque-pdv-antigo.json": "92dcb0f7495dbdb26ae9b6bea060de2ee52e6a28eef90b45ec1b2fa02ea7e82d",
