@@ -50,7 +50,8 @@ const hasBanners = activeBanners('inicio').length > 0;
 	}
 
 	.home-top-banner :global(.promo-banner) {
-		--max-h: 23rem;
+		/* Capped by the screen height too, so the banner fits under the hero on short laptop screens */
+		--max-h: min(23rem, 40svh);
 		margin-inline: auto;
 	}
 

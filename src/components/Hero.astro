@@ -1,5 +1,4 @@
 ---
-import { Image } from 'astro:assets';
 import { site } from '../lib/content';
 import ArrowIcon from './ArrowIcon.astro';
 import TodayBoard from './TodayBoard.astro';
@@ -7,42 +6,46 @@ import TodayBoard from './TodayBoard.astro';
 const { hero } = site;
 ---
 
+<!--
+	A short band, not a full screen: who we are and what is on today, so the top banner (promotions, events, plans)
+	shows on load on desktop and phones. Desktop: headline and actions on the left, the "Hoje na Jokenpo" board on the
+	right. Phones: one column in reading order (headline, board, actions).
+-->
 <section class="hero" aria-labelledby="hero-title">
-	<div class="hero-grid">
-		<div class="hero-copy">
+	<div class="hero-band">
+		<div class="hero-head">
 			<p class="eyebrow">{hero.eyebrow}</p>
 			<h1 id="hero-title">{hero.titleLine1} <span>{hero.titleLine2}</span><br class="title-break" /> {hero.titleLine3}</h1>
 			<p class="hero-text">{hero.description}</p>
-			<TodayBoard />
-			<div class="hero-actions">
-				<a class="button button-yellow" href="#visite">
-					Planeje sua visita <ArrowIcon direction="right" size={16} />
-				</a>
-				<a class="hero-link" href="#agenda">Ver agenda</a>
-			</div>
 		</div>
-
-		<div class="hero-stage" aria-hidden="true">
-			<div class="tabletop-deck">
-				<div class="tabletop-card">
-					<Image src="/Vetor/coelho-creme.svg" alt="" width={112} height={126} />
-				</div>
-			</div>
+		<div class="hero-board">
+			<TodayBoard />
+		</div>
+		<div class="hero-actions">
+			<a class="button button-yellow" href="#visite">
+				Planeje sua visita <ArrowIcon direction="right" size={16} />
+			</a>
+			<a class="hero-link" href="#agenda">Ver agenda</a>
 		</div>
 	</div>
 </section>
 
 <style>
 	.hero {
-		padding: calc(var(--header-h, 5rem) + clamp(1.75rem, 5vw, 4rem))
-			clamp(1rem, 4vw, 2.625rem) clamp(1.75rem, 5vw, 4rem);
+		padding: calc(var(--header-h, 5rem) + clamp(1rem, 2.5vw, 1.75rem)) clamp(1rem, 4vw, 2.625rem) clamp(0.75rem, 2vw, 1.25rem);
 	}
 
-	.hero-grid {
+	.hero-band {
 		display: grid;
-		grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1fr) minmax(20rem, 27rem);
+		grid-template-areas:
+			'head board'
+			'actions board';
+		align-items: center;
+		gap: 1.25rem clamp(2rem, 4vw, 3.5rem);
 		max-inline-size: 1176px;
 		margin-inline: auto;
+		padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 4vw, 3rem);
 		border: 2px solid var(--ink-3);
 		border-radius: var(--radius-feature);
 		background: var(--surface-warm);
@@ -50,18 +53,56 @@ const { hero } = site;
 		box-shadow: var(--shadow-hard-surface);
 	}
 
-	.hero-copy {
-		padding: clamp(1.25rem, 5vw, 4rem);
+	.hero-head {
+		grid-area: head;
+		align-self: end;
+		min-inline-size: 0;
 	}
 
-	.hero-copy .eyebrow {
+	.hero-board {
+		grid-area: board;
+		min-inline-size: 0;
+	}
+
+	.hero-board :global(.today-board) {
+		margin: 0;
+	}
+
+	/* Desktop: the board sits on the brand's cyan dotted panel, which runs to the band's edges */
+	@media (min-width: 961px) {
+		.hero-board {
+			align-self: stretch;
+			display: grid;
+			align-items: center;
+			margin-block: calc(-1 * clamp(1.5rem, 3vw, 2.5rem));
+			margin-inline-end: calc(-1 * clamp(1.5rem, 4vw, 3rem));
+			padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 3vw, 2.5rem);
+			border-inline-start: 2px solid var(--ink-3);
+			border-radius: 0 calc(var(--radius-feature) - 2px) calc(var(--radius-feature) - 2px) 0;
+			background-color: var(--cyan);
+			background-image: radial-gradient(var(--ink) 1px, transparent 1.5px);
+			background-size: 18px 18px;
+		}
+	}
+
+	.hero-actions {
+		grid-area: actions;
+		align-self: start;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1.25rem;
+	}
+
+	.hero-head .eyebrow {
+		margin-block-end: 0.75rem;
 		color: var(--ink-muted);
 		text-wrap: balance;
 	}
 
 	.hero h1 {
-		margin-block-end: 1.25rem;
-		font-size: clamp(2rem, 1rem + 4.2vw, 5rem);
+		margin: 0;
+		font-size: clamp(2rem, 0.75rem + 3.4vw, 3.875rem);
 		line-height: 0.96;
 		overflow-wrap: anywhere;
 		text-wrap: balance;
@@ -75,16 +116,9 @@ const { hero } = site;
 	}
 
 	.hero-text {
-		max-inline-size: 44ch;
-		margin-block-end: 1.5rem;
+		max-inline-size: 52ch;
+		margin: 1rem 0 0;
 		color: var(--ink-muted);
-	}
-
-	.hero-actions {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.5rem 1.25rem;
 	}
 
 	.hero-link {
@@ -97,90 +131,47 @@ const { hero } = site;
 		text-underline-offset: 0.2em;
 	}
 
-	.hero-stage {
-		display: grid;
-		place-items: center;
-		overflow: hidden;
-		border-radius: 0 var(--radius-card) var(--radius-card) 0;
-		background-color: var(--cyan);
-		background-image: radial-gradient(var(--ink) 1px, transparent 1.5px);
-		background-size: 18px 18px;
-	}
-
-	.tabletop-deck {
-		position: relative;
-		inline-size: min(49%, 13.5rem);
-		aspect-ratio: 5 / 7;
-	}
-
-	.tabletop-card {
-		display: grid;
-		place-items: center;
-		block-size: 100%;
-		border: 6px solid var(--surface-warm);
-		border-radius: var(--radius-card);
-		background: var(--ink);
-		box-shadow: var(--shadow-hard);
-		transform: rotate(9deg);
-	}
-
-	.tabletop-deck::before {
-		position: absolute;
-		inset: 0;
-		border: 3px solid var(--ink);
-		border-radius: var(--radius-card);
-		background: var(--pink);
-		content: '';
-		transform: translate(-23%, 1%) rotate(-22deg);
-	}
-
-	.tabletop-card img {
-		inline-size: 65%;
-		block-size: auto;
+	/* Short laptop screens: the eyebrow and the board already say what the place is, so the description gives way to
+	   the banner. It stays available to screen readers. */
+	@media (min-width: 961px) and (max-height: 860px) {
+		.hero-text {
+			position: absolute;
+			inline-size: 1px;
+			block-size: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
 	}
 
 	@media (max-width: 800px) {
 		.title-break {
 			display: none;
 		}
+	}
 
-		.hero-copy .eyebrow {
-			letter-spacing: 0.12em;
+	@media (max-width: 960px) {
+		.hero {
+			padding-block: calc(var(--header-h, 5rem) + 1rem) 0.75rem;
 		}
 
-		.hero-grid {
+		.hero-band {
 			grid-template-columns: minmax(0, 1fr);
-		}
-
-		.hero-stage {
-			display: none;
-		}
-
-		.hero {
-			padding-block-start: calc(var(--header-h, 5rem) + 1rem);
-		}
-
-		.hero h1,
-		.hero-copy .eyebrow,
-		.hero-text {
-			margin-block-end: 0.75rem;
-		}
-
-		.hero {
-			padding-block-end: 0.75rem;
-		}
-
-		.hero-copy {
+			grid-template-areas: 'head' 'board' 'actions';
+			gap: 0.875rem;
 			padding: 1rem 1.125rem;
 		}
 
-		.hero :global(.today-board) {
-			margin-block-end: 0.875rem;
+		.hero-head .eyebrow {
+			letter-spacing: 0.12em;
+		}
+
+		.hero-text {
+			margin-block-start: 0.75rem;
 		}
 	}
 
-	/* Small phones: keep the hero short enough for the top banner to show on load. The description stays available to
-	   screen readers; the eyebrow and the board already say what the place is. */
+	/* Small phones: keep the hero short enough for the top banner to show on load */
 	@media (max-width: 480px) {
 		.hero-text {
 			position: absolute;
