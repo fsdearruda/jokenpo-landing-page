@@ -116,7 +116,7 @@ const { location, contact } = siteData;
 	.footer-links a {
 		display: inline-flex;
 		align-items: center;
-		min-block-size: 2.25rem;
+		min-block-size: 2.75rem;
 		padding: 0.25rem 0.5rem;
 		border-radius: 8px;
 		color: var(--yellow);
@@ -137,9 +137,31 @@ const { location, contact } = siteData;
 			text-align: center;
 		}
 
-		.footer-brand,
-		.footer-links {
+		.footer-brand {
 			justify-self: center;
+		}
+
+		.footer-links {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			justify-self: stretch;
+			gap: 0.5rem 1rem;
+			inline-size: 100%;
+			max-inline-size: 24rem;
+			margin-inline: auto;
+		}
+
+		.footer-links > :global(li) {
+			display: flex;
+			justify-content: center;
+		}
+
+		.footer-links > :global(li:last-of-type:nth-of-type(odd)) {
+			grid-column: 1 / -1;
+		}
+
+		.footer-links a {
+			justify-content: center;
 		}
 
 		.footer-details {

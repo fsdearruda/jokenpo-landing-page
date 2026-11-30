@@ -144,10 +144,15 @@ const jsonLd = [
 				{
 					families.length > 0 && (
 						<div class="catalog-tools" data-catalog-tools hidden>
-							<label class="catalog-search">
-								<span>Buscar produtos</span>
-								<input type="search" data-product-search placeholder="Ex.: Pokémon" maxlength="120" />
-							</label>
+							<div class="catalog-search">
+								<label for="product-search">Buscar produtos</label>
+								<div class="search-field">
+									<input id="product-search" type="search" data-product-search placeholder="Ex.: Pokémon" maxlength="120" />
+									<button type="button" data-clear-search aria-label="Limpar busca" hidden>
+										<Icon name="lucide:x" size={18} />
+									</button>
+								</div>
+							</div>
 							<div class="filter-toolbar" role="group" aria-label="Filtrar produtos por categoria">
 								<button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">Todos</button>
 								{
@@ -268,7 +273,7 @@ const jsonLd = [
 	.shop {
 		max-width: 1320px;
 		margin-inline: auto;
-		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
 	}
 
 	/* Abertura curta: os produtos aparecem logo na primeira tela */
@@ -354,9 +359,10 @@ const jsonLd = [
 	}
 
 	.catalog-search input {
+		inline-size: 100%;
 		min-inline-size: 0;
 		min-block-size: 2.75rem;
-		padding-inline: 0.75rem;
+		padding-inline: 0.75rem 3rem;
 		border: 2px solid var(--mist-dim);
 		border-radius: 10px;
 		background: var(--ink);
@@ -365,6 +371,28 @@ const jsonLd = [
 		font-weight: 400;
 	}
 
+	.search-field {
+		position: relative;
+	}
+
+	.search-field input::-webkit-search-cancel-button {
+		display: none;
+	}
+
+	.search-field button:not([hidden]) {
+		position: absolute;
+		inset: 0 0 0 auto;
+		display: grid;
+		place-items: center;
+		inline-size: 2.75rem;
+		min-block-size: 2.75rem;
+		padding: 0;
+		border: 0;
+		border-radius: 10px;
+		background: transparent;
+		color: var(--white);
+		cursor: pointer;
+	}
 	.filter-toolbar {
 		display: flex;
 		flex-wrap: wrap;
@@ -457,7 +485,7 @@ const jsonLd = [
 	/* Cards compactos */
 	.product-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
 		gap: 1rem;
 		margin: 0 0 clamp(2rem, 4vw, 2.75rem);
 		padding: 0;
@@ -481,8 +509,8 @@ const jsonLd = [
 		display: grid;
 		flex: none;
 		place-items: center;
-		inline-size: 2.5rem;
-		block-size: 2.5rem;
+		inline-size: 2.75rem;
+		block-size: 2.75rem;
 		padding: 0;
 		border: 0;
 		border-radius: 50%;
@@ -701,12 +729,7 @@ const jsonLd = [
 
 	@media (max-width: 480px) {
 		.product-grid {
-				grid-template-columns: repeat(2, minmax(0, 1fr));
-				gap: 0.75rem;
-		}
-
-		:global(.shop .card-qty .step-btn) {
-				inline-size: 2.25rem;
+			gap: 0.75rem;
 		}
 	}
 

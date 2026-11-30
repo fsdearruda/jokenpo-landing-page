@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as getBoardgames } from '../pages/api/pdv/boardgames';
-import { applyVerifiedLoginMeta, customerFromSession, identifyByCpf, requestCustomerSignup, requestEmailCompletion } from './customer-account';
+import { applyVerifiedLoginMeta, cpfMatchesAccount, customerFromSession, identifyByCpf, requestCustomerSignup, requestEmailCompletion, signedInSubscriber } from './customer-account';
 import { sql } from './db';
 import { confirmarEventos, listarEventos, manutencao, receberEstoque } from './pdv/cloud';
 import { hashCpf, type EnvioEstoque } from './pdv/sync';
@@ -230,5 +230,23 @@ describe('table and boardgame reservations', () => {
 		await confirmarEventos([{ eventoId: createEv.id, status: 'RECUSADO', motivo: 'JOGO_INDISPONIVEL_NO_HORARIO' }], 4);
 		list = await listCustomerReservations(session);
 		expect(list.find((r) => r.id === second.id)).toMatchObject({ status: 'RECUSADA', reason: 'JOGO_INDISPONIVEL_NO_HORARIO' });
+	});
+});
+
+describe('subscribing while signed in', () => {
+	it('identifies the signed-in customer and only accepts the CPF of their store account', async () => {
+		const db = sql();
+		await db`INSERT INTO pdv_customer (id, cpf_hash, first_name, email, phone_last4, has_phone)
+			VALUES ('cli-sub', ${hashCpf('39053344705')}, 'Ana', 'ana@exemplo.com', '1234', true)`;
+
+		expect(await signedInSubscriber(null)).toBeNull();
+		// a session limited to one subscription is not a signed-in account
+		expect(await signedInSubscriber({ email: 'ana@exemplo.com', membroId: 'm-1' })).toBeNull();
+		expect(await signedInSubscriber({ email: 'ana@exemplo.com', membroId: null })).toEqual({ email: 'ana@exemplo.com', firstName: 'Ana' });
+
+		expect(await cpfMatchesAccount('ana@exemplo.com', '39053344705')).toBe(true);
+		expect(await cpfMatchesAccount('ana@exemplo.com', '11144477735')).toBe(false);
+		// no store account for this e-mail: nothing to conflict with
+		expect(await cpfMatchesAccount('nova@exemplo.com', '11144477735')).toBe(true);
 	});
 });

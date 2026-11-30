@@ -49,7 +49,13 @@ export const lerSacola = (): Line[] => {
 	const v = ler(SACOLA_KEY);
 	return Array.isArray(v) ? v.filter(ehLinha) : [];
 };
-export const gravarSacola = (linhas: Line[]) => gravar(SACOLA_KEY, linhas);
+export const BAG_CHANGE_EVENT = 'jokenpo:bag-change';
+
+export function gravarSacola(lines: Line[]): boolean {
+	const saved = gravar(SACOLA_KEY, lines);
+	if (saved && typeof window !== 'undefined') window.dispatchEvent(new Event(BAG_CHANGE_EVENT));
+	return saved;
+}
 
 /** Soma uma unidade do produto, até `max`. */
 export function adicionarNaSacola(id: string, max: number, info: { title?: string; price?: number } = {}): 'ok' | 'no-maximo' | 'sem-armazenamento' {

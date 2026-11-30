@@ -21,6 +21,8 @@ try {
 } catch {
 	aberto = false;
 }
+const whatsappNumber = site.contact.whatsapp.replace(/\D/g, '');
+const whatsappHref = `https://wa.me/${whatsappNumber}`;
 // Local sandbox only (`pnpm sandbox`): a stand-in for the Payment Brick that talks to the fake Mercado Pago
 const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? (process.env.MP_API_URL ?? '') : '';
 ---
@@ -40,12 +42,37 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 				</div>
 			) : (
 				<>
-					<div class="form-panel checkout-vazio" data-role="vazio" hidden>
-						<p>Sua sacola está vazia.</p>
-						<a class="button button-yellow" href="/loja">Ver produtos</a>
+					<div class="form-panel checkout-carregando" data-role="carregando">
+						<p class="loading-row" role="status">
+							<span class="loading-spinner" aria-hidden="true"></span>
+							<span>Carregando sua sacola…</span>
+						</p>
 					</div>
 
-					<div class="checkout-grid" data-role="conteudo">
+					<div class="form-panel checkout-erro" data-role="erro-sacola" role="alert" tabindex="-1" hidden>
+						<p>Não foi possível carregar sua sacola. Confira se o navegador permite armazenamento local ou fale com a loja.</p>
+						<div class="checkout-acoes">
+							<a class="button button-yellow" href="/loja">Ver produtos</a>
+							<a class="button button-pink" href={whatsappHref} target="_blank" rel="noopener noreferrer">
+								<Icon name="simple-icons:whatsapp" size={18} />
+								<span>Falar no WhatsApp</span><span class="sr-only"> (abre em nova aba)</span>
+							</a>
+						</div>
+					</div>
+
+					<div class="form-panel checkout-vazio" data-role="vazio" hidden>
+						<p>Sua sacola está vazia.</p>
+						<p class="checkout-vazio-dica">Escolha os produtos na loja, pague por Pix, cartão ou saldo Mercado Pago e retire na Jokenpo.</p>
+						<div class="checkout-acoes">
+							<a class="button button-yellow" href="/loja">Ver produtos</a>
+							<a class="button button-pink" href={whatsappHref} target="_blank" rel="noopener noreferrer">
+								<Icon name="simple-icons:whatsapp" size={18} />
+								<span>Falar no WhatsApp</span><span class="sr-only"> (abre em nova aba)</span>
+							</a>
+						</div>
+					</div>
+
+					<div class="checkout-grid" data-role="conteudo" hidden>
 						<div class="checkout-passos">
 							<section class="form-panel" aria-labelledby="dados-titulo">
 								<h2 id="dados-titulo">1. Seus dados</h2>
@@ -114,12 +141,25 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 <script>
 	import '../../scripts/checkout';
 </script>
+<script is:inline>
+	window.setTimeout(function () {
+		var root = document.querySelector('[data-checkout="true"]');
+		if (!root || root.dataset.checkoutReady === 'true') return;
+		var loading = root.querySelector('[data-role="carregando"]');
+		var err = root.querySelector('[data-role="erro-sacola"]');
+		if (loading) loading.hidden = true;
+		if (err) {
+			err.hidden = false;
+			err.focus();
+		}
+	}, 4000);
+</script>
 
 <style>
 	.checkout {
 		max-width: 1080px;
 		margin-inline: auto;
-		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
 	}
 
 	.checkout-voltar {
@@ -168,6 +208,8 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 	}
 
 	.checkout-fechado,
+	.checkout-carregando,
+	.checkout-erro,
 	.checkout-vazio {
 		display: grid;
 		justify-items: start;
@@ -175,10 +217,54 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 	}
 
 	.checkout-fechado p,
+	.checkout-carregando p,
+	.checkout-erro p,
 	.checkout-vazio p {
 		margin: 0;
 	}
 
+	.checkout-vazio-dica {
+		color: var(--ink-muted);
+		font-size: 0.9375rem;
+		line-height: 1.5;
+	}
+
+	.checkout-acoes {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+	}
+
+	.loading-row {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.625rem;
+		font-weight: 600;
+	}
+
+	.loading-spinner {
+		flex: none;
+		inline-size: 1.125rem;
+		block-size: 1.125rem;
+		border: 2.5px solid oklch(0.82 0.01 285);
+		border-top-color: var(--ink);
+		border-radius: 50%;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.loading-spinner {
+			animation: checkout-spin 0.8s linear infinite;
+		}
+	}
+
+	@keyframes checkout-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	[data-role='carregando'][hidden],
+	[data-role='erro-sacola'][hidden],
 	[data-role='vazio'][hidden],
 	[data-role='conteudo'][hidden] {
 		display: none;

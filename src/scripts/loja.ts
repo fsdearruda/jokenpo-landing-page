@@ -5,7 +5,7 @@
  */
 import { formatPrice, pixPrice, type PaymentRules } from '../lib/catalog';
 import { registrar } from './analytics';
-import { ehEstoque, gravarSacola, lerSacola, type Line } from './sacola';
+import { ehEstoque, gravarSacola, lerSacola, SACOLA_KEY, type Line } from './sacola';
 
 const root = document.querySelector<HTMLElement>('.shop');
 if (root) {
@@ -37,6 +37,7 @@ if (root) {
 	const cartEmpty = $('[data-role="cart-empty"]');
 	const cartFoot = $('[data-role="cart-foot"]');
 	const bar = $<HTMLButtonElement>('[data-role="cart-bar"]');
+	const headerBag = document.querySelector<HTMLButtonElement>('button[data-header-bag]');
 	const lineTpl = $<HTMLTemplateElement>('[data-role="line-template"]');
 	const backdrop = $('[data-role="cart-backdrop"]');
 	const announce = $('[data-role="announce"]');
@@ -68,6 +69,7 @@ if (root) {
 	// name and price go with the line, for the checkout summary (the server re-prices the order)
 	const save = () => void gravarSacola([...cart.values()].map((line) => ({ ...line, title: info(line.id).title, price: info(line.id).price })));
 	const restore = () => {
+		cart.clear();
 		lerSacola().forEach((line) => {
 			if (!cards.has(line.id)) return;
 			const qty = Math.min(line.qty, limit(line.id));
@@ -224,8 +226,9 @@ if (root) {
 		}
 	}
 
-	/* Gaveta no celular, coluna fixa no desktop */
+	/* Bag drawer for all screen sizes. */
 	let drawerOpen = false;
+	let drawerTrigger: HTMLButtonElement | undefined;
 	/**
 	 * Modal drawer: everything outside it (header, the rest of the shop, footer, chat button) becomes inert, so
 	 * keyboard and screen reader focus stay inside. Walks up from the drawer, marking each ancestor's siblings
@@ -261,8 +264,10 @@ if (root) {
 			cartEl.removeAttribute('aria-modal');
 		}
 	};
-	const openDrawer = () => {
-		if (!drawerOpen) registrar('sacola-abrir');
+	const openDrawer = (trigger?: HTMLButtonElement) => {
+		if (drawerOpen) return;
+		registrar('sacola-abrir');
+		drawerTrigger = trigger;
 		drawerOpen = true;
 		syncDrawer();
 		$<HTMLButtonElement>('[data-role="cart-close"]').focus();
@@ -271,9 +276,11 @@ if (root) {
 		if (!drawerOpen) return;
 		drawerOpen = false;
 		syncDrawer();
-		if (!bar.hidden) bar.focus();
+		if (drawerTrigger && !drawerTrigger.hidden) drawerTrigger.focus();
+		else (headerBag ?? bar).focus();
 	};
-	bar.addEventListener('click', openDrawer);
+	bar.addEventListener('click', () => openDrawer(bar));
+	headerBag?.addEventListener('click', () => openDrawer(headerBag));
 	backdrop.addEventListener('click', closeDrawer);
 	$('[data-role="cart-close"]').addEventListener('click', closeDrawer);
 	document.addEventListener('keydown', (event) => {
@@ -286,6 +293,7 @@ if (root) {
 		const cardFilters = optional<HTMLDetailsElement>('[data-card-filters]');
 		const selects = [...catalogTools.querySelectorAll<HTMLSelectElement>('[data-carta-filtro]')];
 		const search = $<HTMLInputElement>('[data-product-search]');
+		const clearSearch = $<HTMLButtonElement>('[data-clear-search]');
 		const clear = $<HTMLButtonElement>('[data-clear-filters]');
 		const status = $('#filter-status');
 		const noResults = $('[data-no-results]');
@@ -317,6 +325,7 @@ if (root) {
 			}
 			status.textContent = plural(visible, 'produto encontrado', 'produtos encontrados');
 			noResults.hidden = visible > 0;
+			clearSearch.hidden = search.value.length === 0;
 			clear.hidden = category === 'all' && !search.value.trim() && attributes.length === 0;
 		};
 
@@ -326,7 +335,7 @@ if (root) {
 			category = filterButtons.some((button) => button.dataset.filter === requestedCategory)
 				? requestedCategory!
 				: 'all';
-			search.value = (params.get('busca') ?? '').slice(0, search.maxLength);
+			search.value = (params.get('q') ?? params.get('busca') ?? '').slice(0, search.maxLength);
 			for (const select of selects) {
 				select.value = params.get(select.dataset.cartaFiltro!) ?? '';
 				if (select.selectedIndex < 0) select.selectedIndex = 0;
@@ -337,8 +346,9 @@ if (root) {
 
 		const updateFilters = (method: 'pushState' | 'replaceState') => {
 			const url = new URL(location.href);
+			url.searchParams.delete('busca');
 			const values = [
-				['busca', search.value.trim()],
+				['q', search.value.trim()],
 				['categoria', category === 'all' ? '' : category],
 				...selects.map((select) => [select.dataset.cartaFiltro!, select.value]),
 			];
@@ -351,18 +361,23 @@ if (root) {
 		};
 
 		search.addEventListener('input', () => updateFilters('replaceState'));
+		clearSearch.addEventListener('click', () => {
+			search.value = '';
+			search.focus();
+			updateFilters('replaceState');
+		});
 		clear.addEventListener('click', () => {
 			category = 'all';
 			search.value = '';
 			for (const select of selects) select.value = '';
 			search.focus();
-			updateFilters('pushState');
+			updateFilters('replaceState');
 		});
 		for (const button of filterButtons) {
 			button.addEventListener('click', () => {
 				category = button.dataset.filter ?? 'all';
 				registrar('loja-filtro', { tipo: 'categoria', valor: category });
-				updateFilters('pushState');
+				updateFilters('replaceState');
 			});
 		}
 		for (const select of selects) {
@@ -444,6 +459,11 @@ if (root) {
 
 	restore();
 	render();
+	window.addEventListener('storage', (event) => {
+		if (event.key !== SACOLA_KEY && event.key !== null) return;
+		restore();
+		render();
+	});
 	syncDrawer();
 	// coming from a product page (/loja#sacola): open the bag
 	if (location.hash === '#sacola') openDrawer();

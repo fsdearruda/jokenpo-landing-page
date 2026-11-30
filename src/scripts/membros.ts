@@ -39,6 +39,53 @@ if (root && form) {
 					: 'Continuar para o pagamento';
 		}
 	};
+	// Who is subscribing: a signed-in store customer (e-mail from the account, CPF checked by the server) or a first-timer.
+	// Contact fields stay hidden behind the "Já é cliente?" step until one of the two is clear.
+	const gate = $('[data-role="gate"]');
+	const details = $('[data-role="details"]');
+	const newNote = $('[data-role="new-note"]');
+	const showDetails = (focusTarget?: HTMLElement) => {
+		gate.hidden = true;
+		details.hidden = false;
+		focusTarget?.focus();
+	};
+	const params = new URLSearchParams(location.search);
+	const preselected = form.querySelector<HTMLInputElement>(`input[name="nivel"][value="${params.get('plano')?.replace(/\D/g, '') ?? ''}"]`);
+	if (preselected) preselected.checked = true;
+	const loginLink = $<HTMLAnchorElement>('[data-role="gate-login"]');
+	loginLink.addEventListener('click', () => {
+		const plan = form.querySelector<HTMLInputElement>('input[name="nivel"]:checked')?.value;
+		loginLink.href = `/membros/entrar?voltar=assinar${plan ? `&plano=${plan}` : ''}`;
+		registrar('assinatura-entrar');
+	});
+	$('[data-role="gate-new"]').addEventListener('click', () => {
+		registrar('assinatura-sem-cadastro');
+		showDetails(field('nome'));
+	});
+	if (params.has('novo')) {
+		newNote.hidden = false;
+		showDetails();
+	}
+	fetch('/api/membros/sessao', { headers: { accept: 'application/json' } })
+		.then((response) => (response.ok ? response.json() : null))
+		.then((data: { cliente?: { firstName: string; email: string; maskedEmail: string } | null } | null) => {
+			const client = data?.cliente;
+			if (!client) return;
+			$('[data-role="signed-in-name"]').textContent = client.firstName || 'você';
+			$('[data-role="signed-in-email"]').textContent = client.maskedEmail;
+			$('[data-role="signed-in"]').hidden = false;
+			newNote.hidden = true;
+			// the server uses the account e-mail anyway: fill it and keep the field out of the way
+			const email = field('email');
+			email.value = client.email;
+			email.closest<HTMLElement>('.form-field')!.hidden = true;
+			$('#m-cpf-ajuda').textContent = 'Use o CPF do seu cadastro na loja.';
+			showDetails();
+		})
+		.catch(() => {
+			/* stay on the "Já é cliente?" step */
+		});
+
 	form.addEventListener('change', updateReview);
 	window.addEventListener('pageshow', (event) => {
 		if (event.persisted) submit.disabled = false;
@@ -137,7 +184,7 @@ if (root && form) {
 		if (!data.aceite) return showError('Confirme os termos da assinatura para continuar.', 'aceite');
 
 		submit.disabled = true;
-		submit.textContent = 'Enviando...';
+		submit.textContent = 'Enviando…';
 		let leaving = false;
 		try {
 			const response = await fetch('/api/membros', {

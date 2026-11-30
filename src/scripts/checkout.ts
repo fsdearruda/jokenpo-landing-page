@@ -7,7 +7,7 @@
 import { initBotId } from 'botid/client/core';
 import { formatPrice, pixPrice } from '../lib/catalog';
 import { registrar } from './analytics';
-import { erroDa, gravarPedido, gravarSacola, lerSacola, type Line } from './sacola';
+import { erroDa, gravarPedido, gravarSacola, lerSacola, SACOLA_KEY, type Line } from './sacola';
 
 type Order = {
 	id: string;
@@ -36,9 +36,24 @@ declare global {
 const found = document.querySelector<HTMLElement>('[data-checkout]');
 if (found) {
 	const root = found;
-	initBotId({ protect: [{ path: '/api/pdv/pedidos', method: 'POST' }] });
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
-	const form = $<HTMLFormElement>('[data-role="dados"]');
+	let storageOk = true;
+	try {
+		localStorage.getItem(SACOLA_KEY);
+	} catch {
+		storageOk = false;
+	}
+	root.dataset.checkoutReady = 'true';
+	$('[data-role="carregando"]').hidden = true;
+	if (!storageOk) {
+		$('[data-role="vazio"]').hidden = true;
+		$('[data-role="conteudo"]').hidden = true;
+		const bagError = $('[data-role="erro-sacola"]');
+		bagError.hidden = false;
+		bagError.focus();
+	} else {
+		initBotId({ protect: [{ path: '/api/pdv/pedidos', method: 'POST' }] });
+		const form = $<HTMLFormElement>('[data-role="dados"]');
 	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 	const formError = $('[data-role="dados-erro"]');
 	const continueButton = $<HTMLButtonElement>('[data-role="continuar"]');
@@ -114,7 +129,7 @@ if (found) {
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showFormError('Informe um e-mail válido.', 'email');
 		if (data.telefone.length < 10) return showFormError('Informe um celular válido com DDD.', 'telefone');
 		continueButton.disabled = true;
-		continueButton.textContent = 'Enviando...';
+		continueButton.textContent = 'Enviando…';
 		try {
 			const response = await fetch('/api/pdv/pedidos', {
 				method: 'POST',
@@ -366,7 +381,9 @@ if (found) {
 		$('[data-role="vazio"]').hidden = false;
 		$('[data-role="conteudo"]').hidden = true;
 	} else {
+		$('[data-role="conteudo"]').hidden = false;
 		paintSummary();
 		void resume();
+	}
 	}
 }

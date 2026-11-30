@@ -1,10 +1,12 @@
 ---
 import { Image } from 'astro:assets';
 import { site } from '../lib/content';
+import Icon from './Icon.astro';
 
 const isHome = Astro.url.pathname === '/';
 const sectionHref = (id: string) => (isHome ? `#${id}` : `/#${id}`);
 const isProducts = /^\/loja(?:\/|$)/.test(Astro.url.pathname);
+const isShop = /^\/loja\/?$/.test(Astro.url.pathname);
 const isMembers = Astro.url.pathname.startsWith('/membros');
 const shopEnabled = site.shop.enabled;
 ---
@@ -27,14 +29,15 @@ const shopEnabled = site.shop.enabled;
 				class="menu-button"
 				id="menu-toggle-btn"
 				type="button"
+				aria-label="Menu"
 				aria-expanded="false"
 				aria-controls="site-menu"
 			>
 				<span class="menu-icon" aria-hidden="true">
-					<span class="icon-open">☰</span>
-					<span class="icon-close">✕</span>
+					<span class="icon-open"><Icon name="lucide:menu" size={18} /></span>
+					<span class="icon-close"><Icon name="lucide:x" size={18} /></span>
 				</span>
-				<span>Menu</span>
+				<span class="menu-label">Menu</span>
 			</button>
 			<ul id="site-menu" class="site-menu">
 				<li><a href={sectionHref('como-funciona')}>Como funciona</a></li>
@@ -45,11 +48,41 @@ const shopEnabled = site.shop.enabled;
 				<li><a href={sectionHref('duvidas')}>Dúvidas</a></li>
 			</ul>
 			{shopEnabled && <a class="shop-link" href="/loja" aria-current={isProducts ? 'true' : undefined}>Loja</a>}
+			{shopEnabled && (isShop ? (
+				<button type="button" class="header-bag" data-header-bag aria-label="Sacola, 0 itens" aria-controls="sacola" aria-haspopup="dialog">
+					<Icon name="lucide:shopping-bag" size={20} />
+					<span class="bag-count" data-bag-count aria-hidden="true" hidden></span>
+				</button>
+			) : (
+				<a class="header-bag" data-header-bag href="/loja#sacola" aria-label="Sacola, 0 itens">
+					<Icon name="lucide:shopping-bag" size={20} />
+					<span class="bag-count" data-bag-count aria-hidden="true" hidden></span>
+				</a>
+			))}
 		</nav>
 	</div>
 </header>
 
 <script>
+	import { BAG_CHANGE_EVENT, lerSacola, SACOLA_KEY } from '../scripts/sacola';
+
+	const bag = document.querySelector<HTMLElement>('[data-header-bag]');
+	const bagCount = bag?.querySelector<HTMLElement>('[data-bag-count]');
+	if (bag && bagCount) {
+		const syncBagCount = () => {
+			const count = lerSacola().reduce((total, line) => total + line.qty, 0);
+			bagCount.textContent = String(count);
+			bagCount.hidden = count === 0;
+			bag.setAttribute('aria-label', `Sacola, ${count} ${count === 1 ? 'item' : 'itens'}`);
+		};
+		syncBagCount();
+		window.addEventListener(BAG_CHANGE_EVENT, syncBagCount);
+		window.addEventListener('pageshow', syncBagCount);
+		window.addEventListener('storage', (event) => {
+			if (event.key === SACOLA_KEY || event.key === null) syncBagCount();
+		});
+	}
+
 	const siteHeader = document.querySelector<HTMLElement>('.site-header');
 	const siteMenu = document.querySelector<HTMLUListElement>('#site-menu');
 	const menuButton = document.querySelector<HTMLButtonElement>('#menu-toggle-btn');
@@ -72,7 +105,9 @@ const shopEnabled = site.shop.enabled;
 		};
 
 		menuButton.addEventListener('click', () => {
-			setMenuOpen(menuButton.getAttribute('aria-expanded') !== 'true');
+			const open = menuButton.getAttribute('aria-expanded') !== 'true';
+			setMenuOpen(open);
+			if (open) allMenuLinks[0]?.focus();
 		});
 
 		document.addEventListener('pointerdown', (event) => {
@@ -217,6 +252,43 @@ const shopEnabled = site.shop.enabled;
 		text-underline-offset: 0.2em;
 	}
 
+	.header-bag {
+		position: relative;
+		display: inline-grid;
+		place-items: center;
+		inline-size: 2.75rem;
+		block-size: 2.75rem;
+		padding: 0;
+		border: 2px solid var(--ink-3);
+		border-radius: var(--radius-pill);
+		background: var(--ink-2);
+		color: var(--white);
+		cursor: pointer;
+	}
+
+	.bag-count {
+		position: absolute;
+		inset-block-start: -0.25rem;
+		inset-inline-end: -0.25rem;
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		min-inline-size: 1.25rem;
+		block-size: 1.25rem;
+		padding-inline: 0.25rem;
+		border: 2px solid var(--ink);
+		border-radius: var(--radius-pill);
+		background: var(--yellow);
+		color: var(--ink);
+		font: 700 0.75rem/1 var(--font-body);
+		font-variant-numeric: tabular-nums;
+		text-align: center;
+	}
+
+	.bag-count[hidden] {
+		display: none;
+	}
+
 	.menu-button {
 		display: none;
 		min-block-size: 2.75rem;
@@ -340,6 +412,10 @@ const shopEnabled = site.shop.enabled;
 			width: clamp(5rem, 29vw, 8rem);
 		}
 
+		.main-nav {
+			gap: 0.5rem;
+		}
+
 		.menu-button {
 			display: inline-flex;
 			padding-inline: 0.625rem;
@@ -398,8 +474,20 @@ const shopEnabled = site.shop.enabled;
 		}
 	}
 
+	@media (max-width: 360px) {
+		.menu-button {
+			min-inline-size: 2.75rem;
+			justify-content: center;
+		}
+
+		.menu-label {
+			display: none;
+		}
+	}
+
 	@media (forced-colors: active) {
 		.menu-button,
+		.header-bag,
 		.site-menu {
 			border-color: ButtonText;
 		}

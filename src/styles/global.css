@@ -52,6 +52,9 @@
 	--duration-slow: 320ms;
 	--ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 	--ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+	/* Inner-page top clearance below the fixed header */
+	--page-top: calc(var(--header-h, 4.5rem) + clamp(1rem, 2.5vw, 2rem));
 }
 
 * {
@@ -59,7 +62,7 @@
 }
 
 html {
-	scroll-padding-top: 96px;
+	scroll-padding-top: calc(var(--header-h, 4.5rem) + 1rem);
 	@media (prefers-reduced-motion: no-preference) {
 		scroll-behavior: smooth;
 	}
