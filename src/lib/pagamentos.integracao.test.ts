@@ -1,8 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from './db';
-import { assinar, cancelarPeloLink, faxinaDasAssinaturas, membroPeloLink, pixDaMensalidade } from './assinaturas';
+import { assinar, cancelarAssinatura, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
 import { carteiraDoPedido, conciliarPixVencidos, estornarPendentes, lerDadosPagamento, pagarPedido, processarCobrancaMp } from './pagamentos';
+import { abrirSessao, consumirLink, encerrarSessao, pedirLinkDeLogin, sessaoDoCookie } from './sessao-membro';
 import { cloudPdv, confirmarEventos, estadoDaSincronizacao, listarEventos, receberEstoque } from './pdv/cloud';
 import type { EnvioEstoque, PlanoFoto } from './pdv/sync';
 import { POST as webhook } from '../pages/api/mercadopago/webhook';
@@ -110,7 +111,7 @@ const envio = (extra: Partial<EnvioEstoque> = {}): EnvioEstoque => ({
 
 beforeEach(async () => {
 	const db = sql();
-	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip, mp_pagamento, membro`;
+	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip, mp_pagamento, membro_login, membro_sessao, membro`;
 	await db`UPDATE pdv_sync SET pdv_seq = 0, eventos_aplicados_ate = 0, ultimo_contato_em = NULL, ultimo_estoque_em = NULL, alerta_chave = '', planos = NULL`;
 	seq = 0;
 	orders.clear();
@@ -324,25 +325,28 @@ describe('checkout', () => {
 
 describe('assinatura pelo site', () => {
 	const dados = { nivel: 2, forma: 'PIX' as const, nome: 'Bia Lima', cpf: '52998224725', email: 'bia@exemplo.com', telefone: '84999990002' };
-	const linkDe = (r: { redirecionar: string } | { jaMembro: true }) => new URL((r as { redirecionar: string }).redirecionar);
+	const idDoMembro = async () => (await sql()<{ id: string }[]>`SELECT id FROM membro ORDER BY criado_em DESC LIMIT 1`)[0].id;
+	/** The member as the account page sees it (session limited to that subscription). */
+	const ver = async (id: string) => (await membrosDaSessao({ email: dados.email, membroId: id }))[0];
+	const pix = async (id: string) => pixDaMensalidade(await ver(id));
+	/** Access link of the last e-mail sent: `/membros/entrar?t=...`. */
+	const tokenDoUltimoEmail = () => /\/membros\/entrar\?t=([\w-]+)/.exec(emails.at(-1)?.text ?? '')?.[1] ?? null;
 
 	it('Pix mensal: cadastro, primeiro Pix, aprovação, renovação bloqueada e cancelamento', async () => {
 		const r = await assinar(dados);
-		const link = linkDe(r);
-		const [id, t] = [link.searchParams.get('id')!, link.searchParams.get('t')!];
-		expect(link.pathname).toBe('/membros/conta');
-		expect(emails.at(-1)?.text).toContain(link.toString());
-		expect(await membroPeloLink(id, 'errado')).toBeNull();
-		expect((await membroPeloLink(id, t))?.status).toBe('PENDENTE');
+		const id = await idDoMembro();
+		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta') });
+		expect(emails.at(-1)?.text).toContain('/membros/entrar?t=');
+		expect((await ver(id)).status).toBe('PENDENTE');
 
-		const pix = await pixDaMensalidade(id, t);
-		expect(pix).toMatchObject({ valorCentavos: 12000, qrCode: 'pix-ORD1' });
+		const primeiro = await pix(id);
+		expect(primeiro).toMatchObject({ valorCentavos: 12000, qrCode: 'pix-ORD1' });
 		// pedir de novo devolve o mesmo Pix (e não trava a conexão única do banco)
-		expect(await pixDaMensalidade(id, t)).toMatchObject({ qrCode: 'pix-ORD1' });
+		expect(await pix(id)).toMatchObject({ qrCode: 'pix-ORD1' });
 		expect(chamadas.filter((c) => c === 'POST /v1/orders')).toHaveLength(1);
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
-		const m = (await membroPeloLink(id, t))!;
+		const m = await ver(id);
 		expect(m.status).toBe('ATIVA');
 		expect(new Date(m.pagoAte!).getTime() - Date.now()).toBeGreaterThan(27 * 86_400_000);
 
@@ -350,46 +354,47 @@ describe('assinatura pelo site', () => {
 		expect(ev).toMatchObject({ assinaturaId: id, payload: { nivel: 2, forma: 'PIX', metodo: 'PIX', valorCentavos: 12000, cliente: { cpf: '52998224725' } } });
 		expect(ev).not.toHaveProperty('pedidoId');
 
-		await expect(pixDaMensalidade(id, t)).rejects.toThrow(/libera 5 dias antes/);
-		expect((await cancelarPeloLink(id, t)).status).toBe('CANCELADA');
+		await expect(pix(id)).rejects.toThrow(/libera 5 dias antes/);
+		expect((await cancelarAssinatura(await ver(id))).status).toBe('CANCELADA');
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_CANCELADA' && e.assinaturaId === id)).toBe(true);
 	});
 
-	it('CPF que já é membro: link de novo só para o e-mail cadastrado', async () => {
-		const r = await assinar(dados);
-		const link = linkDe(r);
-		await pixDaMensalidade(link.searchParams.get('id')!, link.searchParams.get('t')!);
+	it('CPF que já é membro: link de acesso só para o e-mail cadastrado', async () => {
+		await assinar(dados);
+		const id = await idDoMembro();
+		await pix(id);
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
 		emails.length = 0;
-		// different email (anyone who knows the CPF): no email and the link is not rotated
+		// different email (anyone who knows the CPF): nothing is sent
 		expect(await assinar({ ...dados, email: 'outro@exemplo.com' })).toEqual({ jaMembro: true });
 		expect(emails).toHaveLength(0);
-		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).not.toBeNull();
-		// the registered email gets a new link that replaces the old one
+		// the registered email gets an access link (not within a minute of the one sent at sign-up)
+		expect(await assinar(dados)).toEqual({ jaMembro: true });
+		expect(emails).toHaveLength(0);
+		await sql()`DELETE FROM membro_login`;
 		expect(await assinar(dados)).toEqual({ jaMembro: true });
 		expect(emails[0].to).toEqual(['bia@exemplo.com']);
-		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).toBeNull();
+		expect(tokenDoUltimoEmail()).not.toBeNull();
 	});
 
 	it('Pix pago depois de cancelar a assinatura não reativa: é devolvido', async () => {
-		const r = await assinar(dados);
-		const link = linkDe(r);
-		const [id, t] = [link.searchParams.get('id')!, link.searchParams.get('t')!];
-		await pixDaMensalidade(id, t);
+		await assinar(dados);
+		const id = await idDoMembro();
+		await pix(id);
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
 		await sql()`UPDATE membro SET pago_ate = now() + interval '2 days'`;
-		await pixDaMensalidade(id, t); // ORD2, next month's
+		await pix(id); // ORD2, next month's
 		// cancelling also cancels the open Pix at Mercado Pago
-		await cancelarPeloLink(id, t);
+		await cancelarAssinatura(await ver(id));
 		expect(orders.get('ORD2')?.status).toBe('canceled');
 		// even if it gets paid (the cancel failed there), it does not reactivate and goes back to the customer
 		await sql()`UPDATE mp_pagamento SET status = 'PENDENTE' WHERE mp_order_id = 'ORD2'`;
 		orders.get('ORD2')!.status = 'action_required';
 		pagarOrder('ORD2');
 		expect(await (await avisoOrder('ORD2')).json()).toMatchObject({ resultado: 'ESTORNAR' });
-		expect((await membroPeloLink(id, t))?.status).toBe('CANCELADA');
+		expect((await ver(id)).status).toBe('CANCELADA');
 		const [pg] = await sql()`SELECT status FROM mp_pagamento WHERE mp_order_id = 'ORD2'`;
 		expect(pg.status).toBe('ESTORNADO');
 		expect((await listarEventos(0, 50, 3)).filter((e) => e.tipo === 'ASSINATURA_PAGA')).toHaveLength(1);
@@ -406,11 +411,10 @@ describe('assinatura pelo site', () => {
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_PAGA')).toBe(false);
 	});
 
-
 	it('cartão recorrente: checkout do Mercado Pago, cobrança mensal uma vez só e cancelamento lá', async () => {
 		const r = await assinar({ ...dados, forma: 'CARTAO', nivel: 3 });
 		expect((r as { redirecionar: string }).redirecionar).toContain('mercadopago.com.br/subscriptions/checkout');
-		const [{ id }] = await sql()`SELECT id FROM membro`;
+		const id = await idDoMembro();
 		cobrancaMp = { id: 6114264375, preapproval_id: 'PRE1', transaction_amount: 180, payment: { id: 1325000000, status: 'approved' } };
 		pagamentoMp = { id: 1325000000, status: 'approved', transaction_amount: 180, date_approved: new Date().toISOString() };
 		expect(await processarCobrancaMp('6114264375')).toBe('APROVADO');
@@ -430,9 +434,8 @@ describe('assinatura pelo site', () => {
 	});
 
 	it('cadastro novo com o mesmo CPF substitui o que não pagou', async () => {
-		const r1 = await assinar(dados);
-		const l1 = linkDe(r1);
-		await pixDaMensalidade(l1.searchParams.get('id')!, l1.searchParams.get('t')!);
+		await assinar(dados);
+		await pix(await idDoMembro());
 		await assinar({ ...dados, nivel: 3 });
 		const linhas = await sql()`SELECT nivel, status FROM membro ORDER BY criado_em`;
 		expect(linhas.map((l) => `${l.nivel}:${l.status}`)).toEqual(['2:CANCELADA', '3:PENDENTE']);
@@ -440,39 +443,22 @@ describe('assinatura pelo site', () => {
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_CANCELADA')).toBe(false); // nunca chegou ao PDV
 	});
 
-	it('e-mail fora do ar não troca o link de quem já é membro', async () => {
-		const r = await assinar(dados);
-		const link = linkDe(r);
-		await pixDaMensalidade(link.searchParams.get('id')!, link.searchParams.get('t')!);
-		pagarOrder('ORD1');
-		await avisoOrder('ORD1');
-		delete process.env.RESEND_API_KEY;
-		try {
-			await expect(assinar(dados)).rejects.toThrow();
-		} finally {
-			process.env.RESEND_API_KEY = 're_teste';
-		}
-		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).not.toBeNull();
-	});
-
 	it('assinatura do site cancelada no balcão do PDV para de ser cobrada aqui', async () => {
-		const r = await assinar(dados);
-		const link = linkDe(r);
-		const [id, t] = [link.searchParams.get('id')!, link.searchParams.get('t')!];
-		await pixDaMensalidade(id, t);
+		await assinar(dados);
+		const id = await idDoMembro();
+		await pix(id);
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
 		await receberEstoque(envio({ assinaturasCanceladas: [id] }), 3);
-		expect((await membroPeloLink(id, t))?.status).toBe('CANCELADA');
+		expect((await ver(id)).status).toBe('CANCELADA');
 		await sql()`UPDATE membro SET pago_ate = now() + interval '3 days'`;
 		expect((await faxinaDasAssinaturas()).lembretes).toBe(0);
-		await expect(pixDaMensalidade(id, t)).rejects.toThrow(/cancelada/);
+		await expect(pix(id)).rejects.toThrow(/cancelada/);
 	});
 
 	it('mensalidade recusada pelo PDV vira alerta de saúde', async () => {
-		const r = await assinar(dados);
-		const link = linkDe(r);
-		await pixDaMensalidade(link.searchParams.get('id')!, link.searchParams.get('t')!);
+		await assinar(dados);
+		await pix(await idDoMembro());
 		pagarOrder('ORD1');
 		await avisoOrder('ORD1');
 		const ev = (await listarEventos(0, 50, 3)).find((e) => e.tipo === 'ASSINATURA_PAGA')!;
@@ -480,15 +466,111 @@ describe('assinatura pelo site', () => {
 		expect((await estadoDaSincronizacao()).pagamentosParaResolver).toBe(1);
 	});
 
-	it('faxina: lembrete do Pix 5 dias antes, uma vez só, com link novo', async () => {
-		const r = await assinar(dados);
-		const link = linkDe(r);
+	it('faxina: lembrete do Pix 5 dias antes, uma vez só, com link de acesso de 7 dias', async () => {
+		await assinar(dados);
 		await sql()`UPDATE membro SET status = 'ATIVA', pago_ate = now() + interval '3 days'`;
 		emails.length = 0;
 		expect((await faxinaDasAssinaturas()).lembretes).toBe(1);
 		expect(emails[0].subject).toBe('Seu Pix de renovação | Jokenpo');
-		expect(emails[0].text).toContain('/membros/conta?id=');
+		expect(emails[0].text).toContain('/membros/entrar?t=');
 		expect((await faxinaDasAssinaturas()).lembretes).toBe(0);
-		expect(await membroPeloLink(link.searchParams.get('id'), link.searchParams.get('t'))).toBeNull();
+		const [link] = await sql()<{ expira_em: Date }[]>`SELECT expira_em FROM membro_login ORDER BY criado_em DESC LIMIT 1`;
+		expect(link.expira_em.getTime() - Date.now()).toBeGreaterThan(6 * 86_400_000);
+	});
+});
+
+describe('login do membro por e-mail', () => {
+	const dados = { nivel: 2, forma: 'PIX' as const, nome: 'Bia Lima', cpf: '52998224725', email: 'bia@exemplo.com', telefone: '84999990002' };
+	const tokenDoEmail = () => /\/membros\/entrar\?t=([\w-]+)/.exec(emails.at(-1)?.text ?? '')?.[1] ?? null;
+
+	it('e-mail de membro recebe o link; e-mail desconhecido não recebe nada', async () => {
+		await assinar(dados);
+		await sql()`DELETE FROM membro_login`; // the sign-up e-mail already carried a link
+		emails.length = 0;
+		expect(await pedirLinkDeLogin('ninguem@exemplo.com')).toBe(false);
+		expect(emails).toHaveLength(0);
+		expect(await pedirLinkDeLogin('bia@exemplo.com')).toBe(true);
+		expect(emails[0]).toMatchObject({ to: ['bia@exemplo.com'], subject: 'Seu link para entrar na Jokenpo' });
+		expect(emails[0].text).toContain('15 minutos');
+		expect(tokenDoEmail()).not.toBeNull();
+	});
+
+	it('limita a um link por minuto e cinco por hora por e-mail', async () => {
+		await assinar(dados);
+		await sql()`DELETE FROM membro_login`;
+		emails.length = 0;
+		expect(await pedirLinkDeLogin('bia@exemplo.com')).toBe(true);
+		expect(await pedirLinkDeLogin('bia@exemplo.com')).toBe(false); // too soon
+		for (let i = 0; i < 4; i++) {
+			await sql()`UPDATE membro_login SET criado_em = criado_em - interval '2 minutes'`;
+			expect(await pedirLinkDeLogin('bia@exemplo.com')).toBe(true);
+		}
+		await sql()`UPDATE membro_login SET criado_em = criado_em - interval '2 minutes'`;
+		expect(await pedirLinkDeLogin('bia@exemplo.com')).toBe(false); // fifth in the hour was the last
+		expect(emails).toHaveLength(5);
+	});
+
+	it('o link vale uma vez só, expira e abre a sessão do e-mail', async () => {
+		await assinar(dados);
+		await sql()`DELETE FROM membro_login`;
+		await pedirLinkDeLogin('bia@exemplo.com');
+		const token = tokenDoEmail()!;
+		expect(await consumirLink('errado')).toBeNull();
+		expect(await consumirLink(token)).toBe('bia@exemplo.com');
+		expect(await consumirLink(token)).toBeNull(); // single use
+		await sql()`UPDATE membro_login SET usado_em = NULL, expira_em = now() - interval '1 second'`;
+		expect(await consumirLink(token)).toBeNull(); // expired
+		const sessao = await abrirSessao('bia@exemplo.com');
+		expect(await sessaoDoCookie(sessao.valor)).toEqual({ email: 'bia@exemplo.com', membroId: null });
+		expect(await sessaoDoCookie('outro')).toBeNull();
+		await encerrarSessao(sessao.valor);
+		expect(await sessaoDoCookie(sessao.valor)).toBeNull();
+		const velha = await abrirSessao('bia@exemplo.com');
+		await sql()`UPDATE membro_sessao SET expira_em = now() - interval '1 second'`;
+		expect(await sessaoDoCookie(velha.valor)).toBeNull();
+	});
+
+	it('sessão do cadastro vê só a assinatura nova; a do e-mail confirmado vê tudo, com os pedidos', async () => {
+		const r = await assinar(dados);
+		const cadastro = await sessaoDoCookie((r as { sessao: { valor: string } }).sessao.valor);
+		expect(cadastro?.membroId).not.toBeNull();
+		expect((await membroDaSessao(cadastro!))?.status).toBe('PENDENTE');
+		expect(await pedidosDaSessao(cadastro!)).toEqual([]);
+
+		// a subscription of someone else's e-mail does not show up
+		await sql()`UPDATE membro SET status = 'ATIVA'`;
+		await sql()`INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone) VALUES (gen_random_uuid(), 1, 'PIX', 'Outra Pessoa', '11144477735', 'outra@exemplo.com', '84999990003')`;
+		const confirmada = { email: 'bia@exemplo.com', membroId: null };
+		const membros = await membrosDaSessao(confirmada);
+		expect(membros.map((m) => m.nome)).toEqual(['Bia Lima']);
+
+		// order made with the member's e-mail shows up
+		const pedido = await cloudPdv.criarPedido({ nomeContato: 'Bia Lima', telefoneContato: '84999990002', emailContato: 'Bia@Exemplo.com', itens: [{ produtoId: 'p1', quantidade: 1 }] });
+		const pedidos = await pedidosDaSessao(confirmada);
+		expect(pedidos).toHaveLength(1);
+		expect(pedidos[0]).toMatchObject({ id: pedido.id, numero: pedido.numero, status: 'AGUARDANDO_PAGAMENTO' });
+	});
+
+	it('saldo informado pelo PDV aparece, some quando o ciclo sai da lista e o ciclo acabado não é mostrado', async () => {
+		await assinar(dados);
+		const [{ id }] = await sql()<{ id: string }[]>`SELECT id FROM membro`;
+		const sessao = { email: 'bia@exemplo.com', membroId: null };
+		expect((await membroDaSessao(sessao))?.saldo).toBeNull();
+		const saldo = {
+			assinaturaId: id, cicloInicio: new Date(Date.now() - 5 * 86_400_000).toISOString(), cicloFim: new Date(Date.now() + 25 * 86_400_000).toISOString(),
+			inscricoesTotal: 8, inscricoesRestantes: 5, consumacaoTotalCentavos: 2000, consumacaoRestanteCentavos: 1250,
+		};
+		await receberEstoque(envio({ saldosAssinaturas: [saldo] }), 3);
+		expect((await membroDaSessao(sessao))?.saldo).toMatchObject({ inscricoesRestantes: 5, consumacaoRestanteCentavos: 1250 });
+		// older PDV (field absent): keeps what it had
+		await receberEstoque(envio(), 3);
+		expect((await membroDaSessao(sessao))?.saldo).not.toBeNull();
+		// ended cycle: not shown
+		await sql()`UPDATE membro SET saldo = jsonb_set(saldo, '{cicloFim}', to_jsonb(${new Date(Date.now() - 1000).toISOString()}::text))`;
+		expect((await membroDaSessao(sessao))?.saldo).toBeNull();
+		// complete list without the subscription: cleared
+		await receberEstoque(envio({ saldosAssinaturas: [] }), 3);
+		const [linha] = await sql()`SELECT saldo, saldo_em FROM membro WHERE id = ${id}`;
+		expect(linha).toEqual({ saldo: null, saldo_em: null });
 	});
 });

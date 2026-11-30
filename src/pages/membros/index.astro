@@ -36,7 +36,7 @@ const regras = [
 		text: 'Cada pagamento vale por 1 mês a partir da data em que foi pago. Inscrições e consumação não usadas vencem ao final do mês.',
 	},
 	{ lead: 'Desconto não acumulativo:', text: 'O desconto de 5% do plano superior não soma com promoções nem com o desconto do Pix; vale sempre o maior desconto.' },
-	{ lead: 'Cancele quando quiser:', text: 'Cancele pelo link pessoal enviado por e-mail; o mês já pago continua valendo. Em compras pelo site, há reembolso em até 7 dias.' },
+	{ lead: 'Cancele quando quiser:', text: 'Na página minha assinatura, após entrar; o mês pago segue válido e compras pelo site têm reembolso em até 7 dias.' },
 	{ lead: 'Assinatura no balcão:', text: 'Você também pode assinar e renovar diretamente na loja com cartão, Pix ou dinheiro.' },
 ];
 
@@ -70,6 +70,7 @@ const jsonLd = planos.length
 			<p class="eyebrow">Assinatura mensal</p>
 			<h1>Jogue mais, <span>pague menos na Jokenpo</span></h1>
 			<p class="membros-lead">Escolha seu plano mensal para garantir inscrições em torneios semanais e consumação na loja.</p>
+			<p class="membros-entrar">Já é membro? <a href="/membros/entrar">Entrar</a></p>
 		</header>
 
 		{
@@ -234,6 +235,16 @@ const jsonLd = planos.length
 
 	.membros-intro h1 span {
 		color: var(--yellow);
+	}
+
+	.membros-entrar {
+		margin: 0.75rem 0 0;
+		font-weight: 600;
+	}
+
+	.membros-entrar a {
+		color: var(--cyan);
+		text-underline-offset: 3px;
 	}
 
 	.membros-lead {

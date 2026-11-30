@@ -1,147 +1,188 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import Icon from '../../components/Icon.astro';
-import { membroPeloLink, planosDoSite, type Membro } from '../../lib/assinaturas';
+import { membroDaSessao, pedidosDaSessao, planosDoSite, type Membro, type PedidoDoMembro } from '../../lib/assinaturas';
 import { podePagarPix } from '../../lib/membros';
-import { site as siteData } from '../../lib/content';
+import { sessaoDaRequisicao } from '../../lib/sessao-http';
 import type { PlanoFoto } from '../../lib/pdv/sync';
 
-// Página pessoal (link do e-mail): nunca em cache nem no buscador.
+// Personal page (after the e-mail login): never cached or indexed.
 export const prerender = false;
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 
-const id = Astro.url.searchParams.get('id');
-const segredo = Astro.url.searchParams.get('t');
+let sessao = null;
 let membro: Membro | null = null;
 let plano: PlanoFoto | undefined;
+let pedidos: PedidoDoMembro[] = [];
 let falhou = false;
 try {
-	membro = await membroPeloLink(id, segredo);
-	if (membro) plano = (await planosDoSite()).planos.find((p) => p.nivel === membro!.nivel);
+	sessao = await sessaoDaRequisicao(Astro.cookies);
+	if (sessao) {
+		membro = await membroDaSessao(sessao);
+		if (membro) {
+			plano = (await planosDoSite()).planos.find((p) => p.nivel === membro!.nivel);
+			pedidos = await pedidosDaSessao(sessao);
+		}
+	}
 } catch {
 	falhou = true;
 	Astro.response.status = 503;
 }
-if (!membro && !falhou) Astro.response.status = 404;
+if (!sessao && !falhou) return Astro.redirect('/membros/entrar', 303);
 
-const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
 const data = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
-/** What the plan gives each month, e.g. "4 inscrições, R$ 10,00 de consumação e 5% de desconto". */
-const allowance = plano
-	? [
-			`${plano.inscricoes} inscrições em torneios semanais`,
-			`${brl(plano.consumacaoCentavos)} de consumação`,
-			...(plano.descontoBp > 0 ? [`${(plano.descontoBp / 100).toLocaleString('pt-BR')}% de desconto nas compras`] : []),
-		].reduce((text, part, i, all) => (i === 0 ? part : `${text}${i === all.length - 1 ? ' e ' : ', '}${part}`), '')
-	: null;
+const dataHora = (iso: string) =>
+	new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Fortaleza', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const emDia = !!membro?.pagoAte && new Date(membro.pagoAte) > new Date();
 const pixLiberado = membro?.forma === 'PIX' && membro.status !== 'CANCELADA' && podePagarPix(membro.pagoAte ? new Date(membro.pagoAte) : null);
 const situacao = !membro
 	? ''
 	: membro.status === 'CANCELADA'
 		? emDia
-			? `Cancelada · válida até ${data(membro.pagoAte!)}`
+			? `Cancelada, válida até ${data(membro.pagoAte!)}`
 			: 'Cancelada'
 		: membro.status === 'PENDENTE'
-			? membro.forma === 'CARTAO'
-				? 'Aguardando aprovação do cartão'
-				: 'Aguardando pagamento do Pix'
+			? 'Aguardando pagamento'
 			: emDia
-				? `Ativa · válida até ${data(membro.pagoAte!)}`
+				? `Ativa até ${data(membro.pagoAte!)}`
 				: `Vencida em ${data(membro.pagoAte!)}`;
+const statusDoPedido = (status: string) =>
+	status === 'PAGO'
+		? 'Pago, aguardando retirada'
+		: status === 'ENTREGUE'
+			? 'Entregue'
+			: ['AGUARDANDO_PAGAMENTO', 'AGUARDANDO_CONFIRMACAO', 'PAGAMENTO_PENDENTE'].includes(status)
+				? 'Aguardando pagamento'
+				: 'Cancelado';
+const saldo = membro?.saldo ?? null;
+const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0);
 ---
 
 <BaseLayout title="Minha assinatura | Jokenpo" description="Acompanhe, pague ou cancele sua assinatura mensal da Jokenpo." path="/membros/conta" robots="noindex, nofollow">
-	<div class="conta" data-conta={membro ? membro.id : undefined} data-t={membro ? segredo : undefined}>
-		<p class="eyebrow">Assinatura Jokenpo</p>
+	<div class="conta" data-conta={membro ? 'true' : undefined}>
 		{
 			!membro ? (
-				<>
-					<h1>{falhou ? 'Não foi possível carregar' : 'Link inválido ou expirado'}</h1>
-					<p class="lead">
-						{falhou
-							? 'Atualize a página ou tente novamente.'
-							: 'Cada novo e-mail substitui o link anterior. Use o e-mail mais recente ou fale com a loja.'}
-					</p>
-					<p>
-						<a class="button button-pink" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">
-							Falar no WhatsApp<span class="sr-only"> (abre em nova aba)</span>
-						</a>
-					</p>
-				</>
+				<div class="form-panel vazio">
+					<h1>{falhou ? 'Algo deu errado. Tente novamente.' : 'Nenhuma assinatura encontrada'}</h1>
+					{!falhou && <p>Conheça os planos disponíveis na loja.</p>}
+					<a class="button button-yellow" href="/membros">Ver planos</a>
+					{!falhou && (
+						<form method="post" action="/api/membros/sair">
+							<button type="submit" class="link-botao">Sair</button>
+						</form>
+					)}
+				</div>
 			) : (
 				<>
-					<h1>Olá, {membro.nome.split(' ')[0]}!</h1>
-					<dl class="resumo">
-						<div>
-							<dt>Plano</dt>
-							<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)}/mês` : `Nível ${membro.nivel}`}</dd>
-						</div>
-						{allowance && (
+					<header class="topo">
+						<h1>Olá, {membro.nome.split(' ')[0]}!</h1>
+						<form method="post" action="/api/membros/sair">
+							<button type="submit" class="link-botao">Sair</button>
+						</form>
+					</header>
+
+					<section class="form-panel" aria-labelledby="plano-titulo">
+						<h2 id="plano-titulo">Seu plano</h2>
+						<dl class="linhas">
 							<div>
-								<dt>Benefícios</dt>
-								<dd>{allowance}</dd>
+								<dt>Plano</dt>
+								<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)} por mês` : `Nível ${membro.nivel}`}</dd>
+							</div>
+							<div>
+								<dt>Pagamento</dt>
+								<dd>{membro.forma === 'CARTAO' ? 'Cartão (renovação automática)' : 'Pix mensal'}</dd>
+							</div>
+							<div>
+								<dt>Situação</dt>
+								<dd data-role="situacao">{situacao}</dd>
+							</div>
+						</dl>
+
+						{membro.mpLink && <a class="button button-yellow" href={membro.mpLink}>Concluir cartão</a>}
+
+						{pixLiberado && (
+							<div class="pix-bloco">
+								<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : 'Renovar próximo mês'}</h3>
+								<button type="button" class="button button-yellow form-submit" data-role="gerar">
+									Gerar Pix{plano ? ` (${brl(plano.precoCentavos)})` : ''}
+								</button>
+								<div class="pix-code" data-role="codigo" hidden>
+									<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
+									<div class="form-field">
+										<label for="pix-copia">Código Pix copia e cola</label>
+										<textarea class="form-input" id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
+									</div>
+									<button type="button" class="button button-yellow form-submit" data-role="copiar">Copiar código</button>
+									<p class="form-help" data-role="copiado" role="status" aria-live="polite"></p>
+								</div>
+								<p class="form-help" data-role="status" role="status" aria-live="polite"></p>
 							</div>
 						)}
-						<div>
-							<dt>Pagamento</dt>
-							<dd>{membro.forma === 'CARTAO' ? 'Cartão de crédito (automático)' : 'Pix mensal'}</dd>
-						</div>
-						<div>
-							<dt>Situação</dt>
-							<dd data-role="situacao">{situacao}</dd>
-						</div>
-					</dl>
-					<p class="lead">
-						{plano && plano.descontoBp > 0
-							? 'No balcão, informe seu nome ou CPF para usar inscrições, consumação e desconto. A equipe mostra o saldo restante do mês.'
-							: 'No balcão, informe seu nome ou CPF para usar suas inscrições e consumação. A equipe mostra o saldo restante do mês.'}
-					</p>
+						{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
+							<p class="form-help">O próximo Pix fica disponível 5 dias antes do vencimento.</p>
+						)}
+					</section>
 
-					{membro.mpLink && (
-						<p>
-							<a class="button button-yellow" href={membro.mpLink}>Concluir cadastro do cartão</a>
-						</p>
-					)}
-
-					{pixLiberado && (
-						<section class="pix" aria-labelledby="pix-titulo">
-							<h2 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pague o primeiro mês' : 'Renove o próximo mês'}</h2>
-							<button type="button" class="button button-yellow" data-role="gerar">Gerar Pix{plano ? ` de ${brl(plano.precoCentavos)}` : ''}</button>
-							<div class="pix-code" data-role="codigo" hidden>
-								<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
-								<label for="pix-copia">Código Pix copia e cola</label>
-								<textarea id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
-								<button type="button" class="button button-yellow" data-role="copiar">Copiar código</button>
-								<p class="status" data-role="copiado" role="status" aria-live="polite"></p>
-							</div>
-							<p class="status" data-role="status" role="status" aria-live="polite"></p>
+					{membro.status !== 'PENDENTE' && (
+						<section class="form-panel" aria-labelledby="saldo-titulo">
+							<h2 id="saldo-titulo">Saldo do mês</h2>
+							{saldo ? (
+								<>
+									<ul class="saldos" role="list">
+										<li>
+											<span>{saldo.inscricoesRestantes} de {saldo.inscricoesTotal} inscrições</span>
+											<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.inscricoesRestantes, saldo.inscricoesTotal)}%`} /></span>
+										</li>
+										<li>
+											<span>{brl(saldo.consumacaoRestanteCentavos)} de {brl(saldo.consumacaoTotalCentavos)} em consumação</span>
+											<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.consumacaoRestanteCentavos, saldo.consumacaoTotalCentavos)}%`} /></span>
+										</li>
+										{plano && plano.descontoBp > 0 && <li><span>{(plano.descontoBp / 100).toLocaleString('pt-BR')}% de desconto em compras</span></li>}
+									</ul>
+									<p class="form-help">Período de {data(saldo.cicloInicio)} a {data(saldo.cicloFim)}. Atualizado em {dataHora(saldo.atualizadoEm)}</p>
+								</>
+							) : (
+								<p>Seu saldo é consultado no balcão da loja.</p>
+							)}
 						</section>
 					)}
-					{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
-						<p class="nota">O Pix do próximo mês fica disponível 5 dias antes do vencimento e também é enviado por e-mail.</p>
+
+					{!sessao?.membroId && (
+						<section class="form-panel" aria-labelledby="pedidos-titulo">
+							<h2 id="pedidos-titulo">Seus pedidos</h2>
+							{pedidos.length === 0 ? (
+								<p>Você ainda não tem pedidos.</p>
+							) : (
+								<ul class="pedidos" role="list">
+									{pedidos.map((p) => (
+										<li>
+											<div>
+												<b>Pedido #{p.numero}</b>
+												<span>{data(p.criadoEm)} · {brl(p.totalCentavos)}</span>
+												<span>{statusDoPedido(p.status)}</span>
+											</div>
+											<a href={`/loja/pedido?id=${p.id}`}>Ver pedido<span class="sr-only"> #{p.numero}</span></a>
+										</li>
+									))}
+								</ul>
+							)}
+						</section>
 					)}
 
 					{membro.status !== 'CANCELADA' && (
-						<details class="cancelar">
+						<details class="form-panel cancelar">
 							<summary>Cancelar assinatura</summary>
 							<p>
-								{membro.forma === 'CARTAO'
-									? 'Ao cancelar, sua assinatura não será renovada e o cartão não será mais cobrado.'
-									: 'Ao cancelar, sua assinatura não será renovada no próximo mês.'}
+								{membro.forma === 'CARTAO' ? 'Ao cancelar, as cobranças automáticas serão interrompidas.' : 'Ao cancelar, você não precisará pagar o próximo mês.'}
 								{emDia ? ` O mês já pago continua válido até ${data(membro.pagoAte!)}.` : ''}
 							</p>
-							<button type="button" class="button button-pink" data-role="cancelar">Confirmar cancelamento</button>
-							<p class="status" data-role="cancelar-status" role="status" aria-live="polite"></p>
+							<button type="button" class="button button-pink" data-role="cancelar">Cancelar plano</button>
+							<p class="form-help" data-role="cancelar-status" role="status" aria-live="polite"></p>
 						</details>
 					)}
 				</>
 			)
 		}
-		<p class="voltar">
-			<a href="/membros"><Icon name="lucide:chevron-left" size={16} weight={3} /> Ver planos</a>
-		</p>
 	</div>
 </BaseLayout>
 
@@ -151,71 +192,134 @@ const situacao = !membro
 
 <style>
 	.conta {
+		display: grid;
+		gap: 1rem;
 		max-width: 44rem;
 		margin-inline: auto;
-		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4.75rem, 8vw, 7.5rem);
+		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
+	}
+
+	.topo {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
 	}
 
 	h1 {
-		margin: 0.5rem 0 1.25rem;
-		font-size: clamp(2.25rem, 1.25rem + 4vw, 3.75rem);
-		line-height: 0.92;
-	}
-
-	h2 {
 		margin: 0;
-		font-size: clamp(1.5rem, 1.1rem + 1.5vw, 2.25rem);
-		line-height: 0.98;
+		font-size: clamp(2rem, 1.25rem + 3vw, 3rem);
+		line-height: 1;
 	}
 
-	.lead,
-	.nota {
-		color: var(--mist);
-		font-weight: 600;
-		line-height: 1.6;
+	.conta :global(.form-panel) {
+		display: grid;
+		gap: 1rem;
+		justify-items: start;
 	}
 
-	.resumo {
+	.conta :global(.form-panel) > :global(*) {
+		margin: 0;
+	}
+
+	.vazio h1 {
+		font-size: clamp(1.5rem, 1.1rem + 1.5vw, 2rem);
+	}
+
+	h3 {
+		margin: 0;
+		font-size: 1.125rem;
+	}
+
+	.linhas,
+	.saldos,
+	.pedidos {
 		display: grid;
 		gap: 0.75rem;
-		margin: 0 0 1.25rem;
-		padding: 1.25rem;
-		border: 2px solid var(--ink);
-		border-radius: var(--radius-card);
-		background: var(--yellow);
-		box-shadow: var(--shadow-hard-surface);
-		color: var(--ink);
+		inline-size: 100%;
+		margin: 0;
+		padding: 0;
+		list-style: none;
 	}
 
-	.resumo div {
-		display: grid;
-		gap: 0.125rem;
+	.linhas div {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 0.25rem 1rem;
 	}
 
-	.resumo dt {
-		font-size: 0.75rem;
-		font-weight: 700;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
+	.linhas dt {
+		color: var(--ink-muted);
 	}
 
-	.resumo dd {
+	.linhas dd {
 		margin: 0;
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 	}
 
-	.pix,
-	.pix-code {
+	.saldos li {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		justify-items: start;
-		gap: 0.75rem;
-		margin-block: 1.5rem;
+		gap: 0.375rem;
+		font-weight: 600;
 	}
 
+	.barra {
+		display: block;
+		block-size: 0.5rem;
+		border-radius: 999px;
+		background: oklch(0.92 0.01 285);
+		overflow: hidden;
+	}
+
+	.barra i {
+		display: block;
+		block-size: 100%;
+		background: var(--ink);
+	}
+
+	.pedidos li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		padding-block-end: 0.75rem;
+		border-block-end: 1px solid oklch(0.88 0.01 285);
+	}
+
+	.pedidos li:last-child {
+		padding-block-end: 0;
+		border-block-end: 0;
+	}
+
+	.pedidos li div {
+		display: grid;
+		gap: 0.125rem;
+		font-size: 0.9375rem;
+	}
+
+	.pedidos li span {
+		color: var(--ink-muted);
+	}
+
+	.pedidos a {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		min-block-size: 44px;
+		color: var(--ink);
+		font-weight: 700;
+		text-underline-offset: 3px;
+	}
+
+	.pix-bloco,
 	.pix-code {
-		margin: 0;
+		display: grid;
+		gap: 0.75rem;
+		inline-size: 100%;
+		min-inline-size: 0;
 	}
 
 	.pix-code[hidden] {
@@ -223,90 +327,47 @@ const situacao = !membro
 	}
 
 	.pix-qr {
+		justify-self: center;
 		inline-size: min(220px, 100%);
 		block-size: auto;
 		aspect-ratio: 1;
-		border: 2px solid var(--ink);
-		border-radius: 12px;
-		background: var(--white);
 		image-rendering: pixelated;
 	}
 
-	.pix-code label {
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-
-	.pix-code label small {
-		font-weight: 400;
-	}
-
-	.pix-code textarea {
-		inline-size: 100%;
-		min-inline-size: 0;
-		min-block-size: 48px;
-		padding: 0.625rem 0.875rem;
-		border: 2px solid var(--ink-3);
-		border-radius: 12px;
-		background: var(--white);
-		color: var(--ink);
-		font: inherit;
-		font-size: 0.875rem;
-		line-height: 1.35;
-		overflow-wrap: anywhere;
-		resize: none;
-	}
-
-	.pix-code textarea:focus-visible {
-		outline: 3px solid var(--ink);
-		outline-offset: 2px;
-	}
-
-	.status {
-		margin: 0;
-		color: var(--mist);
-		font-weight: 600;
-	}
-
-	.cancelar {
-		margin-block: 2rem 1rem;
-		padding: 1rem 1.25rem;
-		border: 2px solid var(--ink-3);
-		border-radius: var(--radius-card);
+	.conta :global(details.form-panel) {
+		display: block;
 	}
 
 	.cancelar summary {
-		min-block-size: 44px;
 		display: flex;
 		align-items: center;
+		min-block-size: 44px;
 		cursor: pointer;
 		font-weight: 700;
 	}
 
+	.cancelar[open] summary {
+		margin-block-end: 0.5rem;
+	}
 
-	.cancelar p {
+	.link-botao {
+		min-block-size: 44px;
+		padding: 0 0.25rem;
+		border: 0;
+		background: none;
+		color: var(--ink);
+		font: 600 0.875rem/1 var(--font-body);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		cursor: pointer;
+	}
+
+	.topo .link-botao {
 		color: var(--mist);
 	}
 
 	.button:disabled {
 		cursor: progress;
 		opacity: 0.75;
-	}
-
-	@media (forced-colors: active) {
-		.resumo,
-		.cancelar,
-		.pix-qr {
-			border-color: CanvasText;
-		}
-	}
-
-	.voltar a {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.25rem;
-		min-block-size: 44px;
-		color: var(--cyan);
-		font-weight: 700;
 	}
 </style>

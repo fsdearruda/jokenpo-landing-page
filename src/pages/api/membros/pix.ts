@@ -1,11 +1,10 @@
 import type { APIRoute } from 'astro';
 import { pixDaMensalidade } from '../../../lib/assinaturas';
-import { handle, readJson } from '../../../lib/pdv';
+import { handle } from '../../../lib/pdv';
+import { membroDoCookie } from '../../../lib/sessao-http';
 
 export const prerender = false;
 
-/** POST /api/membros/pix — creates (or returns the open) monthly Pix. Body: `{ id, t }` (the "my subscription" link). */
-export const POST: APIRoute = async ({ request }) => {
-	const body = (await readJson(request)) as { id?: unknown; t?: unknown } | null;
-	return handle(() => pixDaMensalidade(String(body?.id ?? ''), String(body?.t ?? '')));
-};
+/** POST /api/membros/pix: creates (or returns the open) monthly Pix of the signed-in member. */
+export const POST: APIRoute = ({ cookies }) =>
+	handle(async () => pixDaMensalidade(await membroDoCookie(cookies)));

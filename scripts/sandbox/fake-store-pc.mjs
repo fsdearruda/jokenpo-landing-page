@@ -24,7 +24,7 @@ const plans = [1, 2, 3].map((level) => ({
 }));
 
 export function fakeStorePc({ siteUrl, token, log = console.log }) {
-	const state = { seq: 0, cursor: 0, number: 100, orders: {} };
+	const state = { seq: 0, cursor: 0, number: 100, orders: {}, subscriptions: {} };
 
 	async function call(method, path, payload) {
 		const body = payload === undefined ? '' : JSON.stringify(payload);
@@ -55,6 +55,19 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 				conteudo: { nomeSite: null, descricao: `${p.nome}. Produto de teste do sandbox.`, slug: p.produtoId.slice(2), destaque: false, fotos: [], ordemGrupo: null },
 			})),
 			loja: { acrescimoCartaoBp: 0, descontoPixBp: PIX_DISCOUNT_BP, planos: plans },
+			// what is left in each paid member's cycle (the real PDV counts entries and credit used at the counter)
+			saldosAssinaturas: Object.entries(state.subscriptions).map(([assinaturaId, sub]) => {
+				const plan = plans[sub.nivel - 1];
+				return {
+					assinaturaId,
+					cicloInicio: sub.inicio,
+					cicloFim: sub.fim,
+					inscricoesTotal: plan.inscricoes,
+					inscricoesRestantes: Math.max(0, plan.inscricoes - 1),
+					consumacaoTotalCentavos: plan.consumacaoCentavos,
+					consumacaoRestanteCentavos: Math.max(0, plan.consumacaoCentavos - 350),
+				};
+			}),
 		});
 	}
 
@@ -83,6 +96,11 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 						: { eventoId: event.id, status: 'RECUSADO', motivo: 'VALOR_DIVERGENTE' },
 				);
 				log(`payment of ${event.payload.valorCentavos} cents (${event.payload.metodo}): ${ok ? 'sale closed' : 'refused'}`);
+			} else if (event.tipo === 'ASSINATURA_PAGA') {
+				const start = new Date();
+				state.subscriptions[event.assinaturaId] = { nivel: event.payload.nivel, inicio: start.toISOString(), fim: new Date(start.getTime() + 30 * 86_400_000).toISOString() };
+				results.push({ eventoId: event.id, status: 'APLICADO' });
+				log(`subscription ${event.assinaturaId} paid (plan ${event.payload.nivel})`);
 			} else {
 				results.push({ eventoId: event.id, status: 'APLICADO' });
 				log(`event ${event.tipo} applied`);
@@ -90,6 +108,8 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 			state.cursor = Math.max(state.cursor, event.id);
 		}
 		if (results.length) await call('POST', '/api/pdv-sync/eventos/ack', { resultados: results });
+		// the balance of a member who just paid goes out right away (the real PDV sends it with every stock sync)
+		if (Object.keys(state.subscriptions).length && results.length) await sendStock();
 	}
 
 	return { sendStock, applyEvents };

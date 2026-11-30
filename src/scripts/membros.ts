@@ -112,7 +112,7 @@ if (root && form) {
 				return showError(result?.erro?.mensagem ?? 'Não foi possível concluir a assinatura. Tente novamente.', result?.erro?.detalhes?.campo);
 			}
 			if (result.jaMembro) {
-				successBox.textContent = 'Este CPF já tem assinatura. O link foi enviado para o e-mail cadastrado; se usar o mesmo e-mail, reenviamos agora.';
+				successBox.textContent = 'Esse CPF já tem assinatura ativa. Se o e-mail for o cadastrado, enviamos um link de acesso.';
 				successBox.hidden = false;
 				return;
 			}

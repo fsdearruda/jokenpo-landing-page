@@ -107,7 +107,8 @@ export type PdvErrorCode =
 	| 'STATUS_INVALIDO'
 	| 'LIMITE_PEDIDOS'
 	| 'LOJA_OFFLINE'
-	| 'PAGAMENTO_RECUSADO';
+	| 'PAGAMENTO_RECUSADO'
+	| 'NAO_AUTORIZADO';
 
 export class PdvError extends Error {
 	constructor(

@@ -42,6 +42,7 @@ const env = {
 	MP_WEBHOOK_SECRET: '',
 	MP_API_URL: `http://127.0.0.1:${mpPort}`,
 	RESEND_API_KEY: '',
+	SANDBOX_MAIL: '1',
 	CRON_SECRET: 'sandbox',
 	SANDBOX_SHOP: '1',
 	PUBLIC_SITE_URL: siteUrl, // links in emails and the card checkout's "back" button point here
@@ -97,5 +98,6 @@ console.log(`
   Checkout:        add items, open the bag, Finalizar compra; the payment form has test cards, Pix and balance
   Pay a Pix:       http://127.0.0.1:${mpPort}/_pay   (the fake Mercado Pago)
   Emails are not sent (no Resend key): after signing up you land on the member page directly, so keep that tab.
+  Login by e-mail link: the e-mail is printed in the site log: pnpm exec astro dev logs | grep -A8 "sandbox mail". Sign-up tabs are limited to that subscription; the link opens everything for the e-mail.
   Ctrl+C stops everything.
 `);

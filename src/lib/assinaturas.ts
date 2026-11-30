@@ -5,11 +5,12 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from './db';
 import { enviarEmail } from './email';
-import { novoSegredo, podePagarPix, precisaLembrete, segredoConfere, type DadosAssinatura } from './membros';
+import { membroPrincipal, podePagarPix, precisaLembrete, type DadosAssinatura } from './membros';
 import { buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, mercadoPagoConfigurado } from './mp/cliente';
 import { cancelarPixAntigos, novoPix, registrarCancelamento, type PixPublico } from './pagamentos';
 import type { PlanoFoto } from './pdv/sync';
 import { PdvError } from './pdv/types';
+import { abrirSessao, criarLinkDeLogin, DIAS_DO_LINK_LONGO, faxinaDeAcesso, pedirLinkDeLogin, type CookieSessao, type Sessao } from './sessao-membro';
 import { SITE_URL } from './site-url';
 
 /** Planos à venda (vêm do PDV) e se dá para assinar pelo site agora. */
@@ -29,45 +30,44 @@ export type Membro = {
 	email: string;
 	pagoAte: string | null;
 	mpLink: string | null;
+	/** What the store PC last reported as left this cycle; null = not reported (or no running cycle). */
+	saldo: SaldoMembro | null;
+};
+export type SaldoMembro = {
+	cicloInicio: string; cicloFim: string; inscricoesTotal: number; inscricoesRestantes: number;
+	consumacaoTotalCentavos: number; consumacaoRestanteCentavos: number; atualizadoEm: string;
 };
 type LinhaMembro = {
 	id: string; nivel: number; forma: Membro['forma']; status: Membro['status']; nome: string; cpf: string; email: string; telefone: string;
-	token_hash: string; mp_assinatura: string | null; mp_link: string | null; pago_ate: Date | null; lembrete_em: Date | null;
+	mp_assinatura: string | null; mp_link: string | null; pago_ate: Date | null; lembrete_em: Date | null; criado_em: Date;
+	saldo: Omit<SaldoMembro, 'atualizadoEm'> | null; saldo_em: Date | null;
 };
 const paraMembro = (m: LinhaMembro): Membro => ({
 	id: m.id, nivel: m.nivel, forma: m.forma, status: m.status, nome: m.nome, email: m.email,
 	pagoAte: m.pago_ate?.toISOString() ?? null, mpLink: m.status === 'PENDENTE' ? m.mp_link : null,
+	// a balance of a cycle that has already ended is not shown
+	saldo: m.saldo && m.saldo_em && new Date(m.saldo.cicloFim) > new Date() ? { ...m.saldo, atualizadoEm: m.saldo_em.toISOString() } : null,
 });
-
-export const linkDaConta = (id: string, segredo: string) => `${SITE_URL}/membros/conta?id=${id}&t=${segredo}`;
 
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
 const data = (d: Date) => d.toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
 const primeiroNome = (nome: string) => nome.split(' ')[0];
 
 /**
- * Cadastro pelo site. Cartão: devolve a página do Mercado Pago para cadastrar o cartão. Pix: devolve a página da
- * assinatura, onde o Pix do primeiro mês é gerado. Nos dois casos o link da assinatura vai por e-mail.
- * CPF with an active subscription: the link is resent only if the email matches the registered one (otherwise anyone
- * with someone else's CPF could rotate their link and flood their inbox).
+ * Sign-up on the site. Card: returns the Mercado Pago page to register the card. Pix: returns the account page, where the
+ * first month's Pix is generated. Either way the visitor gets a session limited to the new subscription, and the
+ * e-mail carries an access link.
+ * CPF with an active subscription: an access link is sent only if the e-mail matches the registered one (otherwise anyone
+ * with someone else's CPF could flood their inbox).
  */
-export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: string } | { jaMembro: true }> {
+export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: string; sessao: CookieSessao } | { jaMembro: true }> {
 	const { planos, assinaturaOnline } = await planosDoSite();
 	const plano = planos.find((p) => p.nivel === d.nivel);
 	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'A assinatura pelo site está pausada. Assine no balcão da loja.', 503);
 	const db = sql();
 	const [ativa] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE cpf = ${d.cpf} AND status = 'ATIVA' LIMIT 1`;
 	if (ativa) {
-		if (ativa.email !== d.email) return { jaMembro: true };
-		// novo segredo, só para o e-mail cadastrado; o link antigo só é trocado depois que o e-mail saiu
-		// (e-mail fora do ar não deixa o membro sem nenhum link que funcione)
-		const { segredo, hash } = novoSegredo();
-		await avisar(ativa.email, 'Seu link de assinatura da Jokenpo', [
-			`Olá, ${primeiroNome(ativa.nome)}! Alguém (provavelmente você) tentou assinar novamente usando seu CPF.`,
-			'Você já tem uma assinatura ativa ou pendente. Use o link abaixo, que substitui os anteriores:',
-			linkDaConta(ativa.id, segredo),
-		]);
-		await db`UPDATE membro SET token_hash = ${hash}, atualizado_em = now() WHERE id = ${ativa.id}`;
+		if (ativa.email.toLowerCase() === d.email) await pedirLinkDeLogin(d.email);
 		return { jaMembro: true };
 	}
 	// Cadastro anterior que não chegou a pagar (desistiu no meio): sai, para não ficarem dois pagáveis
@@ -78,11 +78,10 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 		await registrarCancelamento(p.id, 'Substituída por um cadastro novo');
 	}
 	const id = randomUUID();
-	const { segredo, hash } = novoSegredo();
 	await db`
-		INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone, token_hash)
-		VALUES (${id}, ${d.nivel}, ${d.forma}, ${d.nome}, ${d.cpf}, ${d.email}, ${d.telefone}, ${hash})`;
-	const conta = linkDaConta(id, segredo);
+		INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone)
+		VALUES (${id}, ${d.nivel}, ${d.forma}, ${d.nome}, ${d.cpf}, ${d.email}, ${d.telefone})`;
+	const conta = `${SITE_URL}/membros/conta`;
 	let destino = conta;
 	if (d.forma === 'CARTAO') {
 		const a = await criarAssinaturaCartao({
@@ -90,21 +89,23 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 			valorCentavos: plano.precoCentavos,
 			email: d.email,
 			motivo: `Jokenpo · ${plano.nome}`,
-			voltarPara: `${SITE_URL}/membros/conta?id=${id}&t=${segredo}`,
+			voltarPara: conta,
 		});
 		if (!a.link) throw new PdvError('STATUS_INVALIDO', 'Não foi possível abrir o Mercado Pago. Tente novamente.', 502);
 		await db`UPDATE membro SET mp_assinatura = ${a.id}, mp_link = ${a.link} WHERE id = ${id}`;
 		destino = a.link;
 	}
+	const sessao = await abrirSessao(d.email, id);
 	await avisar(d.email, `Sua assinatura ${plano.nome} na Jokenpo`, [
 		`Olá, ${primeiroNome(d.nome)}! Sua assinatura do plano ${plano.nome} (${brl(plano.precoCentavos)}/mês) foi registrada.`,
 		d.forma === 'CARTAO'
 			? 'Assim que o Mercado Pago aprovar o cartão, seu mês começa a valer. No balcão, basta informar seu nome ou CPF.'
 			: 'Falta pagar o Pix do primeiro mês para ativar. Nos próximos meses, enviaremos o Pix por e-mail antes do vencimento.',
-		'Guarde este link pessoal para pagar, acompanhar ou cancelar sua assinatura:',
-		conta,
+		'Para acompanhar, pagar ou cancelar sua assinatura, entre pelo link abaixo:',
+		await criarLinkDeLogin(d.email, DIAS_DO_LINK_LONGO * 86_400_000),
+		`O link funciona uma única vez e expira em ${DIAS_DO_LINK_LONGO} dias. Depois, é só pedir um novo em ${SITE_URL}/membros/entrar.`,
 	]).catch((error) => console.error('[assinaturas] e-mail de cadastro não saiu', error instanceof Error ? error.message : error));
-	return { redirecionar: destino };
+	return { redirecionar: destino, sessao };
 }
 
 async function avisar(para: string, assunto: string, linhas: string[]) {
@@ -117,17 +118,34 @@ async function avisar(para: string, assunto: string, linhas: string[]) {
 	});
 }
 
-/** Membro pelo link "minha assinatura" (id + segredo). null = link inválido. */
-export async function membroPeloLink(id: string | null | undefined, segredo: string | null | undefined): Promise<Membro | null> {
-	if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
-	const [m] = await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
-	return m && segredoConfere(segredo, m.token_hash) ? paraMembro(m) : null;
+/** Subscriptions the session can see: all of the e-mail's, or only the one a sign-up session is limited to. */
+export async function membrosDaSessao(sessao: Sessao): Promise<Membro[]> {
+	const linhas = sessao.membroId
+		? await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${sessao.membroId}`
+		: await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE email <> '' AND lower(email) = ${sessao.email}`;
+	return linhas.map(paraMembro);
+}
+
+/** The subscription shown on the account page (and acted on by the pay/cancel buttons). */
+export async function membroDaSessao(sessao: Sessao): Promise<Membro | null> {
+	return membroPrincipal((await membrosDaSessao(sessao)).map((m) => ({ ...m, criadoEm: m.pagoAte ?? '' }))) ?? null;
+}
+
+export type PedidoDoMembro = { id: string; numero: number; status: string; totalCentavos: number; criadoEm: string };
+
+/** Orders placed with the e-mail of the session's subscriptions, newest first. Only for sessions proven by e-mail. */
+export async function pedidosDaSessao(sessao: Sessao, limite = 20): Promise<PedidoDoMembro[]> {
+	if (sessao.membroId) return [];
+	const linhas = await sql()<{ id: string; numero: number; status: string; total_centavos: number; criado_em: Date }[]>`
+		SELECT p.id, p.numero, p.status, p.total_centavos, p.criado_em FROM pdv_pedido p
+		WHERE p.membro_id IN (SELECT id FROM membro WHERE email <> '' AND lower(email) = ${sessao.email})
+		ORDER BY p.criado_em DESC LIMIT ${limite}`;
+	return linhas.map((l) => ({ id: l.id, numero: l.numero, status: l.status, totalCentavos: l.total_centavos, criadoEm: l.criado_em.toISOString() }));
 }
 
 /** Pix da mensalidade (primeiro mês ou renovação a partir de 5 dias antes de vencer). */
-export async function pixDaMensalidade(id: string, segredo: string): Promise<PixPublico> {
-	const m = await membroPeloLink(id, segredo);
-	if (!m) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Link inválido.', 404);
+export async function pixDaMensalidade(m: Membro): Promise<PixPublico> {
+	const id = m.id;
 	const { planos, assinaturaOnline } = await planosDoSite();
 	const plano = planos.find((p) => p.nivel === m.nivel);
 	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'O pagamento pelo site está pausado. Pague no balcão da loja.', 503);
@@ -154,11 +172,10 @@ export async function pixDaMensalidade(id: string, segredo: string): Promise<Pix
 }
 
 /** Cancelamento pelo próprio membro (tão fácil quanto assinar). Cartão: cancela no Mercado Pago primeiro. */
-export async function cancelarPeloLink(id: string, segredo: string) {
+export async function cancelarAssinatura(m: Membro) {
 	const db = sql();
-	const m = await membroPeloLink(id, segredo);
-	if (!m) throw new PdvError('PEDIDO_NAO_ENCONTRADO', 'Link inválido.', 404);
-	if (m.status === 'CANCELADA') return paraMembro((await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`)[0]);
+	const id = m.id;
+	if (m.status === 'CANCELADA') return m;
 	const [linha] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
 	if (linha.forma === 'CARTAO' && linha.mp_assinatura) {
 		try {
@@ -200,7 +217,7 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 		WHERE status = 'PENDENTE' AND expira_em < now() - interval '1 day' AND (consultado_em > expira_em OR expira_em < now() - interval '7 days')`;
 	// LGPD: cancelled members with no paid month for 90 days lose their personal data (payments are kept)
 	await db`
-		UPDATE membro SET nome = 'Ex-membro', cpf = '', email = '', telefone = '', token_hash = '', atualizado_em = now()
+		UPDATE membro SET nome = 'Ex-membro', cpf = '', email = '', telefone = '', token_hash = NULL, saldo = NULL, saldo_em = NULL, atualizado_em = now()
 		WHERE status = 'CANCELADA' AND cpf <> '' AND coalesce(pago_ate, criado_em) < now() - interval '90 days'`;
 	// Cadastro que nunca pagou: sai junto com os Pix vencidos dele (a chave estrangeira é conferida no fim do comando)
 	const apagados = await db`
@@ -218,7 +235,6 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 	for (const m of candidatos) {
 		if (!precisaLembrete({ pagoAte: m.pago_ate, lembreteEm: m.lembrete_em }, agora)) continue;
 		const plano = planos.find((p) => p.nivel === m.nivel);
-		const { segredo, hash } = novoSegredo();
 		const venceu = m.pago_ate! < agora;
 		try {
 			await avisar(m.email, venceu ? 'Sua assinatura venceu | Jokenpo' : 'Seu Pix de renovação | Jokenpo', [
@@ -226,14 +242,15 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 					? `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo venceu em ${data(m.pago_ate!)}.`
 					: `Olá, ${primeiroNome(m.nome)}. Seu mês na Jokenpo termina em ${data(m.pago_ate!)}.`,
 				plano ? `Para continuar no plano ${plano.nome} (${brl(plano.precoCentavos)}/mês), gere o Pix pelo link abaixo:` : 'Para continuar, gere o Pix pelo link abaixo:',
-				linkDaConta(m.id, segredo),
-				'Este link substitui os anteriores. Se você já pagou na loja, desconsidere esta mensagem. Para parar de renovar, cancele pelo mesmo link.',
+				await criarLinkDeLogin(m.email, DIAS_DO_LINK_LONGO * 86_400_000),
+				`O link funciona uma única vez e expira em ${DIAS_DO_LINK_LONGO} dias. Se você já pagou na loja, desconsidere esta mensagem. Para parar de renovar, cancele na mesma página.`,
 			]);
-			await db`UPDATE membro SET token_hash = ${hash}, lembrete_em = now() WHERE id = ${m.id}`;
+			await db`UPDATE membro SET lembrete_em = now() WHERE id = ${m.id}`;
 			lembretes++;
 		} catch (error) {
 			console.error('[assinaturas] lembrete não saiu', m.id, error instanceof Error ? error.message : error);
 		}
 	}
+	await faxinaDeAcesso();
 	return { lembretes, cadastrosApagados: apagados.count };
 }

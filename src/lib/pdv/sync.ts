@@ -208,6 +208,23 @@ export interface EnvioEstoque {
    * Ausente = nada a avisar.
    */
   assinaturasCanceladas?: string[];
+  /**
+   * What each site-made subscription still has in its current cycle (the site shows it on "my subscription").
+   * Always the full list of subscriptions with a running cycle: a subscription missing from it has no running cycle,
+   * so the site clears what it showed. Absent (older PDV) = the site keeps what it had.
+   */
+  saldosAssinaturas?: SaldoAssinatura[];
+}
+
+/** Remaining allowance of one subscription (site id) in its running cycle. */
+export interface SaldoAssinatura {
+  assinaturaId: string;
+  cicloInicio: string;
+  cicloFim: string;
+  inscricoesTotal: number;
+  inscricoesRestantes: number;
+  consumacaoTotalCentavos: number;
+  consumacaoRestanteCentavos: number;
 }
 
 /**
@@ -463,9 +480,27 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
     if (!e.assinaturasCanceladas.every((id) => typeof id === "string" && UUID.test(id))) return null;
     assinaturasCanceladas = e.assinaturasCanceladas as string[];
   }
+  let saldosAssinaturas: SaldoAssinatura[] | undefined;
+  if (e.saldosAssinaturas !== undefined) {
+    if (!Array.isArray(e.saldosAssinaturas) || e.saldosAssinaturas.length > 5_000) return null;
+    saldosAssinaturas = [];
+    for (const raw of e.saldosAssinaturas as Record<string, unknown>[]) {
+      const inicio = typeof raw?.cicloInicio === "string" ? Date.parse(raw.cicloInicio) : NaN;
+      const fim = typeof raw?.cicloFim === "string" ? Date.parse(raw.cicloFim) : NaN;
+      const total = inteiro(raw?.inscricoesTotal, 0, 1_000), restantes = inteiro(raw?.inscricoesRestantes, 0, 1_000);
+      const consumacaoTotal = inteiro(raw?.consumacaoTotalCentavos, 0, 100_000_000), consumacaoRestante = inteiro(raw?.consumacaoRestanteCentavos, 0, 100_000_000);
+      if (typeof raw?.assinaturaId !== "string" || !UUID.test(raw.assinaturaId) || Number.isNaN(inicio) || Number.isNaN(fim)) return null;
+      if (total === null || restantes === null || consumacaoTotal === null || consumacaoRestante === null) return null;
+      saldosAssinaturas.push({
+        assinaturaId: raw.assinaturaId, cicloInicio: new Date(inicio).toISOString(), cicloFim: new Date(fim).toISOString(),
+        inscricoesTotal: total, inscricoesRestantes: restantes, consumacaoTotalCentavos: consumacaoTotal, consumacaoRestanteCentavos: consumacaoRestante,
+      });
+    }
+  }
   return {
     pdvSeq: e.pdvSeq, completo: e.completo, eventosAplicadosAte: e.eventosAplicadosAte, geradoEm: e.geradoEm, itens, pedidos,
     ...(loja ? { loja } : {}), ...(assinaturasCanceladas ? { assinaturasCanceladas } : {}),
+    ...(saldosAssinaturas ? { saldosAssinaturas } : {}),
   };
 }
 

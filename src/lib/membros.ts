@@ -2,7 +2,7 @@
  * Regras puras da assinatura de membro no site (testadas em membros.test.ts). O PDV é o dono dos planos, dos
  * ciclos e do uso (inscrições, consumação, desconto); o site só vende, cobra e avisa.
  */
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { PlanoFoto } from './pdv/sync';
 
 export type FormaAssinatura = 'CARTAO' | 'PIX';
@@ -41,20 +41,14 @@ export function validarAssinatura(bruto: unknown, planos: PlanoFoto[]): { ok: tr
 	return { ok: true, dados: { nivel, forma, nome, cpf, email, telefone } };
 }
 
-// ─── Link "minha assinatura" ────────────────────────────
+// ─── Segredos de acesso ─────────────────────────────────
 
-/** Segredo do link enviado por e-mail. No banco fica só o hash. */
+/** Random secret for access links and sessions. Only its hash is stored. */
 export function novoSegredo() {
 	const segredo = randomBytes(24).toString('base64url');
 	return { segredo, hash: hashSegredo(segredo) };
 }
 export const hashSegredo = (segredo: string) => createHash('sha256').update(segredo).digest('hex');
-export function segredoConfere(segredo: string | null | undefined, hash: string) {
-	if (!segredo || segredo.length > 64) return false;
-	const a = Buffer.from(hashSegredo(segredo));
-	const b = Buffer.from(hash);
-	return a.length === b.length && timingSafeEqual(a, b);
-}
 
 // ─── Mensalidade ────────────────────────────────────────
 
@@ -88,4 +82,14 @@ export function precisaLembrete(m: { pagoAte: Date | null; lembreteEm: Date | nu
 	if (faltaMs > DIAS_ANTES_DO_VENCIMENTO * 86_400_000 || faltaMs < -10 * 86_400_000) return false;
 	// um lembrete por vencimento: o último foi antes da janela deste
 	return !m.lembreteEm || m.lembreteEm.getTime() < m.pagoAte.getTime() - DIAS_ANTES_DO_VENCIMENTO * 86_400_000;
+}
+
+// ─── Overview ───────────────────────────────────────────
+
+type MembroResumo = { status: 'PENDENTE' | 'ATIVA' | 'CANCELADA'; criadoEm: Date | string };
+
+/** The subscription to show when an e-mail has several: active first, then pending, then the latest cancelled. */
+export function membroPrincipal<T extends MembroResumo>(membros: T[]): T | null {
+	const ordem = { ATIVA: 0, PENDENTE: 1, CANCELADA: 2 } as const;
+	return [...membros].sort((a, b) => ordem[a.status] - ordem[b.status] || new Date(b.criadoEm).getTime() - new Date(a.criadoEm).getTime())[0] ?? null;
 }

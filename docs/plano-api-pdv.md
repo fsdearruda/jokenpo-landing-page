@@ -133,7 +133,8 @@ como evento. Protocolo e regras do lado do PDV: `docs/API-SITE.md` ("Pagamento n
 | `db/migrations/011_checkout.sql` | Checkout: `pdv_pedido.email_contato`, cartão e débito em `mp_pagamento` (`metodo`, `parcelas`) |
 | `src/lib/mp/regras.ts`, `src/lib/mp/cliente.ts` | Regras puras (order, assinatura do aviso, referência externa) e chamadas ao Mercado Pago |
 | `src/lib/pagamentos.ts` | Checkout (Pix, cartão, saldo do Mercado Pago), aprovação (aviso ou consulta), assinatura no cartão, cancelamento, devoluções |
-| `src/lib/assinaturas.ts`, `src/lib/membros.ts` | Cadastro, link "minha assinatura", Pix mensal, lembretes; regras puras (CPF, mensalidade) |
+| `src/lib/assinaturas.ts`, `src/lib/membros.ts` | Cadastro, conta do membro (assinatura, saldo, pedidos), Pix mensal, lembretes; regras puras (CPF, mensalidade) |
+| `src/lib/sessao-membro.ts`, `src/lib/sessao-http.ts`, `db/migrations/012_login_membro.sql` | Login por link no e-mail (`membro_login`), sessão por cookie (`membro_sessao`), saldo do mês e pedidos do membro |
 | `src/pages/loja/finalizar.astro`, `src/scripts/checkout.ts` | Checkout: dados do cliente e o Payment Brick do Mercado Pago |
 | `src/pages/loja/pedido.astro`, `src/scripts/pedido.ts` | Página do pedido (`?id=`): situação, Pix aberto, retirada |
 | `src/pages/api/pdv/pedidos/[id]/pagamento.ts`, `carteira.ts` | Pagar o pedido (dados do Brick) e a preferência do saldo do Mercado Pago |
@@ -158,8 +159,15 @@ contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
   Cada cobrança aprovada (`subscription_authorized_payment`, conferida em `/v1/payments`) vira `ASSINATURA_PAGA`.
 - Pix mensal: o membro gera o Pix em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
   (conferido em 28/11/2026), então 5 dias antes de vencer a faxina manda e-mail com o link do Pix seguinte.
-- O link "minha assinatura" vai por e-mail (`?id=&t=`); no banco fica só o hash do segredo, e cada e-mail novo troca o
-  link. Cancelar é pelo mesmo link (cartão: cancela no Mercado Pago primeiro). Assinatura cancelada no balcão do PDV
+- Conta do membro: login só por e-mail. `/membros/entrar` pede o e-mail e manda um link de uso único (15 min; só o hash
+  fica no banco). O link abre uma página com o botão "Entrar" (scanners de e-mail não gastam o link) e então abre a sessão
+  (cookie HttpOnly, 30 dias, `membro_sessao`). A resposta é a mesma exista ou não conta com o e-mail; no máximo 1 link por
+  minuto e 5 por hora por e-mail, e limite por IP. O cadastro pelo site abre uma sessão limitada àquela assinatura (o
+  e-mail ainda não foi provado) e o e-mail de boas-vindas e os lembretes do Pix trazem um link de acesso de 7 dias.
+  `/membros/conta` mostra plano, situação, saldo do mês, pedidos feitos com o e-mail do membro (`pdv_pedido.membro_id`,
+  só para sessão com e-mail provado) e o cancelamento (cartão: cancela no Mercado Pago primeiro). O saldo (inscrições e
+  consumação que restam) vem do PDV em `saldosAssinaturas` no envio de estoque; sem ele a página manda consultar no balcão.
+  Assinatura cancelada no balcão do PDV
   chega no envio de estoque (`assinaturasCanceladas`) e para de ser cobrada e lembrada aqui. Cadastro novo com o mesmo CPF
   substitui o que não chegou a pagar.
 - LGPD: o site guarda nome, CPF, e-mail e WhatsApp de quem assina (para cobrar e avisar). Cadastro que nunca pagou é

@@ -1,0 +1,123 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { consumirLink, abrirSessao, COOKIE_SESSAO, opcoesDoCookie, sessaoDoCookie } from '../../lib/sessao-membro';
+
+// Member login. Without `t`: ask for the e-mail. With `t` (the link from the e-mail): a button confirms the access, so
+// mail scanners that open links do not use it up. Never cached or indexed; the link must not leak in a Referer.
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+Astro.response.headers.set('Referrer-Policy', 'no-referrer');
+
+const token = Astro.url.searchParams.get('t');
+let expirado = false;
+if (token && Astro.request.method === 'POST') {
+	try {
+		const email = await consumirLink(token);
+		if (email) {
+			const sessao = await abrirSessao(email);
+			Astro.cookies.set(COOKIE_SESSAO, sessao.valor, opcoesDoCookie(sessao.expira));
+			return Astro.redirect('/membros/conta', 303);
+		}
+		expirado = true;
+	} catch {
+		expirado = true;
+	}
+} else if (!token && (await sessaoDoCookie(Astro.cookies.get(COOKIE_SESSAO)?.value).catch(() => null))) {
+	return Astro.redirect('/membros/conta', 303);
+}
+---
+
+<BaseLayout title="Entrar | Jokenpo" description="Entre na sua assinatura da Jokenpo com um link enviado por e-mail." path="/membros/entrar" robots="noindex, nofollow">
+	<div class="entrar" data-entrar>
+		{
+			expirado ? (
+				<div class="form-panel painel">
+					<h1>Link inválido ou expirado</h1>
+					<p>Peça um novo link para entrar.</p>
+					<a class="button button-yellow" href="/membros/entrar">Voltar ao login</a>
+				</div>
+			) : token ? (
+				<form class="form-panel painel" method="post">
+					<h1>Confirmar acesso</h1>
+					<p>Clique abaixo para entrar na sua conta.</p>
+					<button type="submit" class="button button-yellow form-submit">Entrar</button>
+				</form>
+			) : (
+				<>
+					<form class="form-panel painel" data-role="form" novalidate>
+						<h1>Entrar na sua conta</h1>
+						<p>Informe seu e-mail para receber um link de acesso.</p>
+						<p class="form-alert" data-role="erro" role="alert" tabindex="-1" hidden />
+						<div class="form-field">
+							<label for="e-email">E-mail</label>
+							<input class="form-input" id="e-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="e-email-erro" />
+							<p class="form-error" id="e-email-erro"></p>
+						</div>
+						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Enviar link</button>
+						<p class="form-help">
+							Ainda não é membro? <a href="/membros">Ver planos</a>
+						</p>
+					</form>
+					<div class="form-panel painel" data-role="enviado" hidden>
+						<h1 tabindex="-1" data-role="enviado-titulo">Confira seu e-mail</h1>
+						<p data-role="enviado-texto" role="status"></p>
+						<button type="button" class="link-botao" data-role="reenviar">Enviar de novo ou usar outro e-mail</button>
+					</div>
+				</>
+			)
+		}
+	</div>
+</BaseLayout>
+
+<script>
+	import '../../scripts/membros-entrar';
+</script>
+
+<style>
+	.entrar {
+		max-width: 30rem;
+		margin-inline: auto;
+		padding: clamp(6.5rem, 10vw, 8rem) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
+	}
+
+	.painel {
+		display: grid;
+		gap: 1rem;
+		justify-items: start;
+	}
+
+	.painel > * {
+		margin: 0;
+	}
+
+	.painel h1 {
+		font-size: clamp(1.75rem, 1.25rem + 2vw, 2.25rem);
+		line-height: 1.05;
+	}
+
+	.painel h1:focus {
+		outline: none;
+	}
+
+	.painel .form-field,
+	.painel .form-submit,
+	.painel .form-alert {
+		inline-size: 100%;
+	}
+
+	.painel[hidden] {
+		display: none;
+	}
+
+	.link-botao {
+		min-block-size: 44px;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--ink);
+		font: 600 0.875rem/1 var(--font-body);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		cursor: pointer;
+	}
+</style>

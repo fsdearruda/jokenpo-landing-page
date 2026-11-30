@@ -256,9 +256,12 @@ class CloudPdv implements PdvClient {
 			const descontoPixBp = sync?.desconto_pix_bp ?? null;
 			// Pix total item by item, the same rule as the PDV (`totalPix`)
 			const totalPix = itens.reduce((sum, i) => sum + pixPrice(i.precoUnitarioCentavos, { descontoPixBp: descontoPixBp ?? 0 }) * i.quantidade, 0);
+			// A member's order is listed on their subscription page (matched by e-mail, kept after the contact is masked)
+			const [membro] = await tx<{ id: string }[]>`
+				SELECT id FROM membro WHERE email <> '' AND lower(email) = lower(${email}) ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
 			const [pedido] = await tx<LinhaPedido[]>`
-				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos)
-				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix})
+				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos, membro_id)
+				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix}, ${membro?.id ?? null})
 				RETURNING *`;
 			return publico(pedido);
 		});
@@ -402,6 +405,18 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 			await tx`
 				UPDATE membro SET status = 'CANCELADA', mp_link = NULL, atualizado_em = now()
 				WHERE id = ANY(${envio.assinaturasCanceladas}::uuid[]) AND status = 'ATIVA'`;
+		}
+		// Balance of each subscription in its running cycle: the list is complete, so one that is missing has none now
+		// (PDV antigo não manda: fica como estava)
+		if (envio.saldosAssinaturas !== undefined) {
+			const saldos = envio.saldosAssinaturas.map(({ assinaturaId, ...saldo }) => ({ id: assinaturaId, saldo }));
+			await tx`UPDATE membro SET saldo = NULL, saldo_em = NULL WHERE saldo IS NOT NULL AND NOT (id = ANY(${saldos.map((x) => x.id)}::uuid[]))`;
+			if (saldos.length) {
+				await tx`
+					UPDATE membro m SET saldo = v.saldo, saldo_em = now()
+					FROM jsonb_to_recordset(${json(saldos)}::jsonb) AS v(id uuid, saldo jsonb)
+					WHERE m.id = v.id`;
+			}
 		}
 		if (envio.completo) {
 			const ids = envio.itens.map((i) => i.produtoId);

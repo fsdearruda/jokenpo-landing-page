@@ -15,6 +15,11 @@ export async function enviarEmail({ assunto, texto, para = EMAIL_ALERTAS, de = '
 	de?: string;
 	responderPara?: string;
 }) {
+	// Local sandbox only (`pnpm sandbox`): print the e-mail instead of sending it (stripped from the build)
+	if (import.meta.env.DEV && process.env.SANDBOX_MAIL === '1') {
+		console.log(`[sandbox mail] to ${para} | ${assunto}\n${texto}\n`);
+		return;
+	}
 	const chave = getSecret('RESEND_API_KEY');
 	const dominio = getSecret('RESEND_EMAIL_DOMAIN');
 	if (!chave || !dominio) throw new Error('Resend não configurado (RESEND_API_KEY / RESEND_EMAIL_DOMAIN)');

@@ -4,15 +4,16 @@ import { assinar, planosDoSite } from '../../../lib/assinaturas';
 import { validarAssinatura } from '../../../lib/membros';
 import { handle, json, readJson } from '../../../lib/pdv';
 import { dentroDoLimite } from '../../../lib/pdv/limite';
+import { COOKIE_SESSAO, opcoesDoCookie } from '../../../lib/sessao-membro';
 
 export const prerender = false;
 
 /**
  * POST /api/membros — assinatura pelo site. Corpo: `{ nivel, forma: 'CARTAO' | 'PIX', nome, cpf, email, telefone, aceite }`.
- * Responde `{ redirecionar }` (página do Mercado Pago para o cartão, ou a página da assinatura com o Pix) ou
- * `{ jaMembro: true }` (o link foi de novo para o e-mail cadastrado). Dado inválido: 400 com `detalhes.campo`.
+ * Responde `{ redirecionar }` (página do Mercado Pago para o cartão, ou a página da assinatura com o Pix; a resposta
+ * já abre a sessão do membro) ou `{ jaMembro: true }` (o link de acesso foi para o e-mail cadastrado). Dado inválido: 400 com `detalhes.campo`.
  */
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	let ip: string | undefined;
 	try {
 		ip = clientAddress;
@@ -33,7 +34,13 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 	}
 	const v = validarAssinatura(body, planos);
 	if (!v.ok) return json({ erro: { codigo: 'DADOS_INVALIDOS', mensagem: v.mensagem, detalhes: { campo: v.campo } } }, 400);
-	return handle(() => assinar(v.dados));
+	return handle(async () => {
+		const resultado = await assinar(v.dados);
+		if ('jaMembro' in resultado) return resultado;
+		// the sign-up opens a session limited to this subscription (see sessao-membro.ts)
+		cookies.set(COOKIE_SESSAO, resultado.sessao.valor, opcoesDoCookie(resultado.sessao.expira));
+		return { redirecionar: resultado.redirecionar };
+	});
 };
 
 /** BotID da Vercel (a página /membros registra esta rota). Fora da Vercel/em dev responde humano. */

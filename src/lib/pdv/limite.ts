@@ -21,10 +21,10 @@ export const hashIp = (ip: string) =>
  * A contagem fica no Postgres (as funções da Vercel não compartilham memória);
  * o IP vira um hash com o segredo do site, nunca é guardado. Sem IP conhecido, não limita.
  */
-export async function dentroDoLimite(ip: string | undefined, agora = Date.now()): Promise<boolean> {
+export async function dentroDoLimite(ip: string | undefined, agora = Date.now(), escopo = ''): Promise<boolean> {
 	if (!ip) return true;
 	const janela = Math.floor(agora / JANELA_MS) * JANELA_MS;
-	const chave = hashIp(ip);
+	const chave = hashIp(escopo ? `${escopo}:${ip}` : ip);
 
 
 	const db = sql();

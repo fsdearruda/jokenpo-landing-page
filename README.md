@@ -164,7 +164,7 @@ a loja mesmo com `shop.enabled` desligado no CMS. Ctrl+C para tudo e nada fica s
 
 - Loja: `http://localhost:4321/loja`. Peça, espere uns segundos o "Separado!", gere o Pix e pague em
   `http://127.0.0.1:55433/_pay` (botão "Pay this Pix"). A tela do pedido vira "Pagamento recebido" sozinha.
-- Assinatura: `http://localhost:4321/membros` (CPF de teste válido: `529.982.247-25`). No cartão, o checkout
+- Assinatura: `http://localhost:4321/membros` (CPF de teste válido: `529.982.247-25`). Para entrar depois pelo link do e-mail, o e-mail aparece no log do site (`pnpm exec astro dev logs | grep -A8 "sandbox mail"`). No cartão, o checkout
   falso tem um botão "Approve card (test)" que volta para a página do membro. No Pix, pague em `/_pay`.
 
 Código em `scripts/sandbox/`.

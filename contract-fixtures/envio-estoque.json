@@ -149,5 +149,16 @@
   },
   "assinaturasCanceladas": [
     "5b1d2c3e-0000-4000-8000-000000000003"
+  ],
+  "saldosAssinaturas": [
+    {
+      "assinaturaId": "5b1d2c3e-0000-4000-8000-000000000004",
+      "cicloInicio": "2026-11-10T15:00:00.000Z",
+      "cicloFim": "2026-12-10T15:00:00.000Z",
+      "inscricoesTotal": 8,
+      "inscricoesRestantes": 5,
+      "consumacaoTotalCentavos": 2000,
+      "consumacaoRestanteCentavos": 1250
+    }
   ]
 }

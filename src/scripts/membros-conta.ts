@@ -3,8 +3,6 @@ type Pix = { status: string; valorCentavos: number; qrCode: string | null; qrCod
 
 const root = document.querySelector<HTMLElement>('[data-conta]');
 if (root) {
-	const memberId = root.dataset.conta!;
-	const secret = root.dataset.t ?? '';
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector);
 	const status = $('[data-role="status"]');
 	const generate = $<HTMLButtonElement>('[data-role="gerar"]');
@@ -20,10 +18,13 @@ if (root) {
 	const post = (path: string) =>
 		fetch(path, {
 			method: 'POST',
-			headers: { 'content-type': 'application/json', accept: 'application/json' },
-			// the secret goes in the body, never in a URL that ends up in access logs
-			body: JSON.stringify({ id: memberId, t: secret }),
+			headers: { accept: 'application/json' },
 		});
+	/** Session ended (cookie expired or another tab signed out): back to the login page. */
+	const checkSession = (response: Response) => {
+		if (response.status === 401) location.assign('/membros/entrar');
+		return response;
+	};
 	const readJson = async <T>(response: Response) => (await response.json().catch(() => null)) as T | null;
 
 	const show = (pix: Pix) => {
@@ -57,7 +58,7 @@ if (root) {
 	async function poll() {
 		window.clearTimeout(timer);
 		try {
-			const response = await post('/api/membros/estado');
+			const response = checkSession(await post('/api/membros/estado'));
 			const data = response.ok ? await readJson<{ pix?: Pix | null }>(response) : null;
 			if (data?.pix) show(data.pix);
 		} catch {
@@ -72,7 +73,7 @@ if (root) {
 		const label = generate.textContent;
 		generate.textContent = 'Gerando Pix...';
 		try {
-			const response = await post('/api/membros/pix');
+			const response = checkSession(await post('/api/membros/pix'));
 			const data = await readJson<Pix & { erro?: { mensagem?: string } }>(response);
 			if (!response.ok || !data) {
 				if (status) status.textContent = data?.erro?.mensagem ?? 'Não foi possível gerar o Pix. Tente novamente.';
@@ -116,21 +117,21 @@ if (root) {
 		cancel.disabled = true;
 		cancel.textContent = 'Cancelando...';
 		try {
-			const response = await post('/api/membros/cancelar');
+			const response = checkSession(await post('/api/membros/cancelar'));
 			const data = await readJson<{ erro?: { mensagem?: string } }>(response);
 			if (!response.ok) {
-				notice.textContent = data?.erro?.mensagem ?? 'Não foi possível cancelar agora. Tente novamente.';
+				notice.textContent = data?.erro?.mensagem ?? 'Algo deu errado. Tente novamente.';
 				cancel.focus();
 				return;
 			}
-			notice.textContent = 'Assinatura cancelada. Enviamos a confirmação por e-mail.';
+			notice.textContent = 'Assinatura cancelada.';
 			window.setTimeout(() => location.reload(), 2000);
 		} catch {
 			notice.textContent = 'Sem conexão com a internet. Verifique sua rede.';
 			cancel.focus();
 		} finally {
 			cancel.disabled = false;
-			cancel.textContent = 'Confirmar cancelamento';
+			cancel.textContent = 'Cancelar plano';
 		}
 	});
 

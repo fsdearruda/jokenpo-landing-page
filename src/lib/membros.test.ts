@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cpfValido, novoPagoAte, novoSegredo, podePagarPix, precisaLembrete, segredoConfere, somarUmMes, validarAssinatura } from './membros';
+import { cpfValido, hashSegredo, membroPrincipal, novoPagoAte, novoSegredo, podePagarPix, precisaLembrete, somarUmMes, validarAssinatura } from './membros';
 
 const planos = [1, 2, 3].map((nivel) => ({ nivel, nome: `Assinatura ${nivel}`, precoCentavos: 6000 * nivel, inscricoes: 4 * nivel, consumacaoCentavos: 1000 * nivel, descontoBp: nivel === 3 ? 500 : 0 }));
 const valido = { nivel: 2, forma: 'PIX', nome: ' Bia  Lima ', cpf: '529.982.247-25', email: 'Bia@Exemplo.com', telefone: '(84) 99999-0000', aceite: true };
@@ -28,12 +28,23 @@ describe('formulário de assinatura', () => {
 	});
 });
 
-describe('link da assinatura', () => {
-	it('confere só o segredo certo', () => {
-		const { segredo, hash } = novoSegredo();
-		expect(segredoConfere(segredo, hash)).toBe(true);
-		expect(segredoConfere(segredo + 'x', hash)).toBe(false);
-		expect(segredoConfere(null, hash)).toBe(false);
+describe('segredos de acesso', () => {
+	it('cada segredo é único e o banco guarda só o hash', () => {
+		const a = novoSegredo();
+		const b = novoSegredo();
+		expect(a.segredo).not.toBe(b.segredo);
+		expect(a.hash).toBe(hashSegredo(a.segredo));
+		expect(a.hash).not.toContain(a.segredo);
+	});
+});
+
+describe('assinatura mostrada na conta', () => {
+	const m = (status: 'ATIVA' | 'PENDENTE' | 'CANCELADA', criadoEm: string) => ({ status, criadoEm });
+	it('ativa primeiro, depois pendente, depois a cancelada mais recente', () => {
+		expect(membroPrincipal([m('CANCELADA', '2026-01-01'), m('ATIVA', '2025-01-01'), m('PENDENTE', '2026-02-01')])?.status).toBe('ATIVA');
+		expect(membroPrincipal([m('CANCELADA', '2026-01-01'), m('PENDENTE', '2025-01-01')])?.status).toBe('PENDENTE');
+		expect(membroPrincipal([m('CANCELADA', '2025-01-01'), m('CANCELADA', '2026-01-01')])?.criadoEm).toBe('2026-01-01');
+		expect(membroPrincipal([])).toBeNull();
 	});
 });
 
