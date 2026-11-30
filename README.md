@@ -169,6 +169,14 @@ a loja mesmo com `shop.enabled` desligado no CMS. Ctrl+C para tudo e nada fica s
 
 Código em `scripts/sandbox/`.
 
+Com o PDV de verdade (cópia local, `SANDBOX_PDV_DIR` em `.env.sandbox.local`): `pnpm sandbox:pdv`. O site usa um
+Postgres local que guarda os dados (`SANDBOX_DATABASE_URL`) e o PDV roda junto em `http://localhost:3000`.
+
+**Mercado Pago de teste no preview do `develop`.** As credenciais de teste da aplicação ficam só em Preview
+(develop) na Vercel, com `PREVIEW_SHOP=1`, que abre a loja no preview mesmo com `shop.enabled` desligado (em
+produção é ignorado). Para fechar os pedidos, rode o PDV local contra o preview (`.env.preview` no PDV, com
+`SITE_SYNC_BYPASS`) e pague com uma conta e os cartões de teste do Mercado Pago.
+
 Para validar tipos, testes e build de produção:
 
 ```bash
@@ -201,6 +209,7 @@ Consulte [.env.example](.env.example). Nunca versione chaves ou segredos reais n
 | `MP_API_URL` | Local testing only: points the Mercado Pago client at a fake server on `http://localhost` (ignored in production and for any other host) | No |
 | `MP_PUBLIC_KEY` | Public Key da mesma aplicação do Mercado Pago: carrega o formulário de pagamento (Payment Brick) do checkout | Para o checkout |
 | `MP_WEBHOOK_SECRET` | Assinatura secreta dos avisos do Mercado Pago (Webhooks); com ela, aviso sem assinatura válida é recusado | Recomendado |
+| `PREVIEW_SHOP` | `1` abre a loja nos previews da Vercel mesmo com `shop.enabled` desligado no CMS (ignorado em produção) | Só no Preview |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob das fotos de produto enviadas pelo PDV | Sim (criada pela integração) |
 | `DATABASE_URL_UNPOOLED` | Conexão direta do Neon, usada só pelas migrações (`scripts/db-migrate.mjs`) | Não (criada pela integração; sem ela usa `DATABASE_URL`) |
 | `PDV_REPO_DIR` | Pasta local do repositório do PDV para `pnpm sync:contract` | Não (padrão `../jokenpo-pdv`) |
