@@ -4,13 +4,12 @@ import Icon from './Icon.astro';
 
 /**
  * Phones and small tablets (<= 900px): app-style bottom tabs. They take over the header's shop link and bag button,
- * which hide at that width. Hidden on the checkout pages, where paying is the only thing to do.
- * The bag tab is a `data-header-bag` control: the header keeps its count and, on /loja, it opens the bag drawer.
+ * which hide at that width (the bag lives on /loja: the Loja tab carries its count). Hidden on the checkout pages, where
+ * paying is the only thing to do.
  */
 const path = Astro.url.pathname.replace(/\/$/, '') || '/';
 const shopEnabled = site.shop.enabled;
 const isCheckout = path === '/loja/finalizar' || path === '/membros/assinar';
-const isShop = path === '/loja';
 const isAccount = path === '/membros/conta' || path === '/membros/entrar';
 const current = (active: boolean) => (active ? 'page' : undefined);
 ---
@@ -23,9 +22,13 @@ const current = (active: boolean) => (active ? 'page' : undefined);
 				<span>Início</span>
 			</a>
 			{shopEnabled ? (
-				<a href="/loja" aria-current={current(path.startsWith('/loja'))}>
-					<Icon name="lucide:store" size={22} />
+				<a href="/loja" aria-current={current(path.startsWith('/loja'))} data-bag-badge>
+					<span class="tab-icon">
+						<Icon name="lucide:store" size={22} />
+						<span class="tab-count" data-bag-count aria-hidden="true" hidden />
+					</span>
 					<span>Loja</span>
+					<span class="sr-only" data-bag-sr></span>
 				</a>
 			) : (
 				<a href="/#agenda">
@@ -37,24 +40,6 @@ const current = (active: boolean) => (active ? 'page' : undefined);
 				<Icon name="lucide:ticket" size={22} />
 				<span>Assinatura</span>
 			</a>
-			{shopEnabled &&
-				(isShop ? (
-					<button type="button" data-header-bag aria-label="Sacola, 0 itens" aria-controls="sacola" aria-haspopup="dialog">
-						<span class="tab-icon">
-							<Icon name="lucide:shopping-bag" size={22} />
-							<span class="tab-count" data-bag-count aria-hidden="true" hidden />
-						</span>
-						<span aria-hidden="true">Sacola</span>
-					</button>
-				) : (
-					<a href="/loja#sacola" data-header-bag aria-label="Sacola, 0 itens">
-						<span class="tab-icon">
-							<Icon name="lucide:shopping-bag" size={22} />
-							<span class="tab-count" data-bag-count aria-hidden="true" hidden />
-						</span>
-						<span aria-hidden="true">Sacola</span>
-					</a>
-				))}
 			<a href="/membros/conta" aria-current={current(isAccount)}>
 				<Icon name="lucide:user-round" size={22} />
 				<span>Conta</span>

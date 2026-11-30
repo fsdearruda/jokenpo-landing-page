@@ -85,7 +85,13 @@ const jsonLd = planos.length
 		<header class="membros-intro">
 			<h1>Assinatura <span>Jokenpo</span></h1>
 			<p class="membros-lead">Jogue boardgames e participe de torneios na Jokenpo, em Natal.</p>
-			<p class="member-access">Já tem um plano? <a href="/membros/entrar">Acessar minha assinatura</a></p>
+			<p class="member-access" data-role="member-access">Já tem um plano? <a href="/membros/entrar">Acessar minha assinatura</a></p>
+			<!-- Signed-in member (filled in the browser: this page is cached for everyone) -->
+			<p class="member-access member-current" data-role="member-current" hidden>
+				<Icon name="lucide:check" size={18} />
+				<span data-role="member-current-text"></span>
+				<a href="/membros/conta">Ver minha conta</a>
+			</p>
 		</header>
 
 		{
@@ -118,7 +124,7 @@ const jsonLd = planos.length
 							const boardgameHours = plan.weeklyBoardgameHours ?? 0;
 							const guests = boardgameHours > 0 ? (plan.boardgameGuests ?? 0) : 0;
 							return (
-								<li class:list={['plan-card', cores[index % cores.length]]}>
+								<li class:list={['plan-card', cores[index % cores.length]]} data-plan-level={plan.nivel} data-plan-name={plan.nome}>
 									<header class="plan-ticket">
 										<h3 class="plan-name">
 											{wordmark ? <>{wordmark[1]}<span>{wordmark[2]}</span></> : plan.nome}
@@ -162,7 +168,7 @@ const jsonLd = planos.length
 										)}
 									</dl>
 									{assinaturaOnline && (
-										<a class="button plan-action" href={`/membros/assinar?plano=${plan.nivel}`}>Assinar {plan.nome}</a>
+										<a class="button plan-action" href={`/membros/assinar?plano=${plan.nivel}`} data-role="plan-action">Assinar {plan.nome}</a>
 									)}
 								</li>
 							);
@@ -189,6 +195,10 @@ const jsonLd = planos.length
 		</p>
 	</div>
 </BaseLayout>
+
+<script>
+	import '../../scripts/membros';
+</script>
 
 
 <style>
@@ -286,6 +296,24 @@ const jsonLd = planos.length
 		border-radius: var(--radius-card);
 		background: var(--ink-2);
 		box-shadow: var(--shadow-hard-surface);
+	}
+
+	.member-current {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
+	}
+
+	.member-current[hidden] {
+		display: none;
+	}
+
+	/* The signed-in member's own plan: an outlined action instead of the coloured "Assinar" */
+	.plan-card.is-current .plan-action {
+		border-color: var(--plan-paper);
+		background: transparent;
+		color: var(--white);
 	}
 
 	.plan-card.yellow { --plan-paper: var(--yellow); }

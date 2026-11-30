@@ -66,18 +66,21 @@ const shopEnabled = site.shop.enabled;
 <script>
 	import { BAG_CHANGE_EVENT, lerSacola, SACOLA_KEY } from '../scripts/sacola';
 
-	// Every bag control: the header's and the bottom tab's (src/components/TabBar.astro)
-	const bags = [...document.querySelectorAll<HTMLElement>('[data-header-bag]')];
+	// The header's bag button, and the bag count on the bottom Loja tab (src/components/TabBar.astro)
+	const bags = [...document.querySelectorAll<HTMLElement>('[data-header-bag], [data-bag-badge]')];
 	if (bags.length) {
 		const syncBagCount = () => {
 			const count = lerSacola().reduce((total, line) => total + line.qty, 0);
+			const items = `${count} ${count === 1 ? 'item' : 'itens'}`;
 			for (const bag of bags) {
 				const bagCount = bag.querySelector<HTMLElement>('[data-bag-count]');
 				if (bagCount) {
 					bagCount.textContent = String(count);
 					bagCount.hidden = count === 0;
 				}
-				bag.setAttribute('aria-label', `Sacola, ${count} ${count === 1 ? 'item' : 'itens'}`);
+				if (bag.hasAttribute('data-header-bag')) bag.setAttribute('aria-label', `Sacola, ${items}`);
+				const sr = bag.querySelector<HTMLElement>('[data-bag-sr]');
+				if (sr) sr.textContent = count ? `, ${items} na sacola` : '';
 			}
 		};
 		syncBagCount();

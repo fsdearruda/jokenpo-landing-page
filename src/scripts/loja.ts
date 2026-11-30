@@ -37,7 +37,7 @@ if (root) {
 	const cartEmpty = $('[data-role="cart-empty"]');
 	const cartFoot = $('[data-role="cart-foot"]');
 	const bar = $<HTMLButtonElement>('[data-role="cart-bar"]');
-	// The header's bag button and the bottom tab's (phones): either opens the drawer
+	// The header's bag button opens the drawer (on phones the pink bag bar does)
 	const bagButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-header-bag]')];
 	const lineTpl = $<HTMLTemplateElement>('[data-role="line-template"]');
 	const backdrop = $('[data-role="cart-backdrop"]');
