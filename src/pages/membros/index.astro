@@ -76,7 +76,7 @@ const jsonLd = planos.length
 	<div class="membros" data-membros>
 		<header class="membros-intro">
 			<h1>Assinatura <span>Jokenpo</span></h1>
-			<p class="membros-lead">Planos mensais para jogar na Jokenpo, em Natal. Compare as inscrições em torneios, a consumação e as horas de boardgame.</p>
+			<p class="membros-lead">Jogue boardgames e participe de torneios na Jokenpo, em Natal.</p>
 			<p class="member-access">Já tem um plano? <a href="/membros/entrar">Acessar minha assinatura</a></p>
 		</header>
 
@@ -100,73 +100,54 @@ const jsonLd = planos.length
 							</a>.
 						</p>
 					)}
-					<div class="plan-comparison" role="region" aria-labelledby="compare-plans" tabindex="0">
-						<table class:list={{ compact: planos.length <= 3 }} aria-labelledby="compare-plans">
-							<thead>
-								<tr>
-									<th scope="col">Benefício</th>
-									{planos.map((plan, index) => (
-										<th scope="col" class:list={['plan-name', cores[index % cores.length]]}>{plan.nome}</th>
-									))}
-								</tr>
-							</thead>
-							<tbody>
-								<tr>
-									<th scope="row">Mensalidade</th>
-									{planos.map((plan) => <td><strong>{brl(plan.precoCentavos)}</strong></td>)}
-								</tr>
-								<tr>
-									<th scope="row">Inscrições em torneios <small>por mês</small></th>
-									{planos.map((plan) => <td>{plan.inscricoes}</td>)}
-								</tr>
-								<tr>
-									<th scope="row">Consumação <small>por mês</small></th>
-									{planos.map((plan) => <td>{brl(plan.consumacaoCentavos)}</td>)}
-								</tr>
-								{hasBoardgameHours && (
-									<tr>
-										<th scope="row">Boardgame <small>por semana</small></th>
-										{planos.map((plan) => (
-											<td>{plan.weeklyBoardgameHours ? `${plan.weeklyBoardgameHours} h` : 'Não incluso'}</td>
-										))}
-									</tr>
-								)}
-								{hasGuests && (
-									<tr>
-										<th scope="row">Acompanhantes <small>no boardgame</small></th>
-										{planos.map((plan) => (
-											<td>{plan.weeklyBoardgameHours && plan.boardgameGuests ? plan.boardgameGuests : 'Não incluso'}</td>
-										))}
-									</tr>
-								)}
-								{hasDiscount && (
-									<tr>
-										<th scope="row">Desconto em compras</th>
-										{planos.map((plan) => (
-											<td>{plan.descontoBp > 0 ? `${(plan.descontoBp / 100).toLocaleString('pt-BR')}%` : 'Não incluso'}</td>
-										))}
-									</tr>
-								)}
-								{assinaturaOnline && (
-									<tr>
-										<th scope="row">Assinar</th>
-										{planos.map((plan) => (
-											<td>
-												<a class="plan-action" href="#assinar" data-plano={plan.nivel} aria-label={`Escolher ${plan.nome}`}>
-													Escolher
-												</a>
-											</td>
-										))}
-									</tr>
-								)}
-							</tbody>
-						</table>
-					</div>
+					<ul
+						class="plan-grid"
+						role="list"
+						style={`--benefit-rows: ${2 + Number(hasBoardgameHours) + Number(hasGuests) + Number(hasDiscount)}; --action-rows: ${Number(assinaturaOnline)};`}
+					>
+						{planos.map((plan, index) => {
+							const wordmark = /^(Joken)(Play|Plus|Pro)$/i.exec(plan.nome);
+							return (
+								<li class:list={['plan-card', cores[index % cores.length]]}>
+									<header class="plan-ticket">
+										<h3 class="plan-name">
+											{wordmark ? <>{wordmark[1]}<span>{wordmark[2]}</span></> : plan.nome}
+										</h3>
+										<p class="plan-price"><strong>{brl(plan.precoCentavos)}</strong> <span>/ mês</span></p>
+									</header>
+									<dl class="plan-benefits">
+										<div><dt>Inscrições em torneios por mês</dt><dd>{plan.inscricoes}</dd></div>
+										<div><dt>Consumação por mês</dt><dd>{brl(plan.consumacaoCentavos)}</dd></div>
+										{hasBoardgameHours && (
+											<div>
+												<dt>Boardgame por semana</dt>
+												<dd>{plan.weeklyBoardgameHours ? `${plan.weeklyBoardgameHours} h` : 'Não incluso'}</dd>
+											</div>
+										)}
+										{hasGuests && (
+											<div>
+												<dt>Acompanhantes no boardgame</dt>
+												<dd>{plan.weeklyBoardgameHours && plan.boardgameGuests ? plan.boardgameGuests : 'Não incluso'}</dd>
+											</div>
+										)}
+										{hasDiscount && (
+											<div>
+												<dt>Desconto em compras</dt>
+												<dd>{plan.descontoBp > 0 ? `${(plan.descontoBp / 100).toLocaleString('pt-BR')}%` : 'Não incluso'}</dd>
+											</div>
+										)}
+									</dl>
+									{assinaturaOnline && (
+										<a class="button plan-action" href="#assinar" data-plano={plan.nivel}>Escolher {plan.nome}</a>
+									)}
+								</li>
+							);
+						})}
+					</ul>
 					<p class="comparison-note">A consumação é um crédito para usar na loja. <a href="#regras">Ver regras dos planos</a></p>
 				</section>
 			)
 		}
-
 
 		{
 			planos.length > 0 && assinaturaOnline && (
@@ -175,63 +156,69 @@ const jsonLd = planos.length
 						<h2 id="assinar-titulo" tabindex="-1">Dados da assinatura</h2>
 						<p class="form-alert" id="m-erro" data-role="erro" role="alert" hidden></p>
 						<p class="form-sucesso" data-role="sucesso" role="status" hidden></p>
-						<fieldset class="form-choices">
-							<legend class="form-legend">Plano</legend>
-							{planos.map((p) => (
+						<div class="signup-choices">
+							<fieldset class="form-choices">
+								<legend class="form-legend">Plano</legend>
+								{planos.map((p) => (
+									<label class="form-choice">
+										<input type="radio" name="nivel" value={p.nivel} data-plan-name={p.nome} data-plan-price={brl(p.precoCentavos)} required checked={p.nivel === planos[0].nivel} />
+										<span>
+											{p.nome} · {brl(p.precoCentavos)}/mês
+										</span>
+									</label>
+								))}
+							</fieldset>
+							<fieldset class="form-choices">
+								<legend class="form-legend">Forma de pagamento</legend>
 								<label class="form-choice">
-									<input type="radio" name="nivel" value={p.nivel} data-plan-name={p.nome} data-plan-price={brl(p.precoCentavos)} required checked={p.nivel === planos[0].nivel} />
+									<input type="radio" name="forma" value="CARTAO" required />
 									<span>
-										{p.nome} · {brl(p.precoCentavos)}/mês
+										Cartão de crédito
+										<small>Cobrança automática todo mês pelo Mercado Pago.</small>
 									</span>
 								</label>
-							))}
-						</fieldset>
-						<fieldset class="form-choices">
-							<legend class="form-legend">Forma de pagamento</legend>
-							<label class="form-choice">
-								<input type="radio" name="forma" value="CARTAO" required />
-								<span>
-									Cartão de crédito
-									<small>Cobrança automática todo mês pelo Mercado Pago.</small>
-								</span>
-							</label>
-							<label class="form-choice">
-								<input type="radio" name="forma" value="PIX" required />
-								<span>
-									Pix mensal
-									<small>Você paga manualmente a cada mês. Enviamos o link por e-mail 5 dias antes do vencimento.</small>
-								</span>
-							</label>
-						</fieldset>
-						<div class="form-field">
-							<label for="m-nome">Nome completo</label>
-							<input class="form-input" id="m-nome" name="nome" type="text" autocomplete="name" maxlength="80" required />
+								<label class="form-choice">
+									<input type="radio" name="forma" value="PIX" required />
+									<span>
+										Pix mensal
+										<small>Você paga manualmente a cada mês. Enviamos o link por e-mail 5 dias antes do vencimento.</small>
+									</span>
+								</label>
+							</fieldset>
 						</div>
-						<div class="form-field">
-							<label for="m-cpf">CPF</label>
-							<input class="form-input" id="m-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14" required aria-describedby="m-cpf-ajuda" />
-							<p class="form-help" id="m-cpf-ajuda">Usado para identificar sua assinatura no balcão.</p>
-						</div>
-						<div class="form-field">
-							<label for="m-email">E-mail</label>
-							<input class="form-input" id="m-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="m-email-ajuda" />
-							<p class="form-help" id="m-email-ajuda">Você receberá neste e-mail o link pessoal para gerenciar sua assinatura.</p>
-						</div>
-						<div class="form-field">
-							<label for="m-telefone">Celular com DDD</label>
-							<input class="form-input" id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="16" required />
+						<div class="signup-contact">
+							<div class="form-field">
+								<label for="m-nome">Nome completo</label>
+								<input class="form-input" id="m-nome" name="nome" type="text" autocomplete="name" maxlength="80" required />
+							</div>
+							<div class="form-field">
+								<label for="m-cpf">CPF</label>
+								<input class="form-input" id="m-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14" required aria-describedby="m-cpf-ajuda" />
+								<p class="form-help" id="m-cpf-ajuda">Usado para identificar sua assinatura no balcão.</p>
+							</div>
+							<div class="form-field">
+								<label for="m-email">E-mail</label>
+								<input class="form-input" id="m-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="m-email-ajuda" />
+								<p class="form-help" id="m-email-ajuda">Você receberá neste e-mail o link pessoal para gerenciar sua assinatura.</p>
+							</div>
+							<div class="form-field">
+								<label for="m-telefone">Celular com DDD</label>
+								<input class="form-input" id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="16" required />
+							</div>
 						</div>
 						<div class="signup-review">
 							<p><strong data-role="chosen-plan">{planos[0].nome}</strong> · <span data-role="chosen-price">{brl(planos[0].precoCentavos)}</span> por mês</p>
 							<p data-role="payment-terms">Escolha como você quer pagar.</p>
 							<p>Inscrições e consumação não usadas vencem no fim do mês pago. Horas de boardgame vencem no fim da semana.</p>
 						</div>
-						<label class="form-check">
-							<input type="checkbox" name="aceite" required />
-							<span>Concordo com a forma de pagamento e a validade dos benefícios descritas acima.</span>
-						</label>
-						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar para o pagamento</button>
-						<p class="form-help">O pagamento é feito no Mercado Pago. A loja não tem acesso aos dados do seu cartão.</p>
+						<div class="signup-confirm">
+							<label class="form-check">
+								<input type="checkbox" name="aceite" required />
+								<span>Concordo com a forma de pagamento e a validade dos benefícios descritas acima.</span>
+							</label>
+							<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar para o pagamento</button>
+							<p class="form-help">O pagamento é feito no Mercado Pago. A loja não tem acesso aos dados do seu cartão.</p>
+						</div>
 					</form>
 				</section>
 			)
@@ -267,6 +254,16 @@ const jsonLd = planos.length
 
 	.membros-intro {
 		margin-bottom: clamp(1.75rem, 4vw, 2.75rem);
+	}
+
+	@media (max-width: 600px) {
+		.membros {
+			padding-block-start: calc(var(--header-h, 4.5rem) + 1.25rem);
+		}
+
+		.membros-intro {
+			margin-bottom: 1.25rem;
+		}
 	}
 
 	.membros-intro h1 {
@@ -332,71 +329,116 @@ const jsonLd = planos.length
 		text-decoration: underline;
 	}
 
-	.plan-comparison {
-		overflow-x: auto;
-		margin-block-end: 0.5rem;
+	.plan-grid {
+		display: grid;
+		gap: 1.25rem;
+		margin: 0 0 1rem;
+		padding: 0;
+		list-style: none;
+	}
+
+	.plan-card {
+		display: grid;
+		min-inline-size: 0;
 		border: 2px solid var(--ink-3);
 		border-radius: var(--radius-card);
 		background: var(--ink-2);
+		box-shadow: var(--shadow-hard-surface);
 	}
 
-	.plan-comparison:focus-visible {
-		outline: 3px solid var(--yellow);
-		outline-offset: 3px;
-	}
+	.plan-card.yellow { --plan-paper: var(--yellow); }
+	.plan-card.cyan { --plan-paper: var(--cyan); }
+	.plan-card.pink { --plan-paper: var(--pink); }
 
-	.plan-comparison table {
-		inline-size: 100%;
-		border-collapse: collapse;
-		font-size: clamp(0.75rem, 0.7rem + 0.35vw, 1rem);
-		font-variant-numeric: tabular-nums;
-		line-height: 1.4;
-	}
-
-	.plan-comparison :is(th, td) {
-		padding: clamp(0.375rem, 1.5vw, 1rem);
-		border-block-end: 1px solid var(--ink-3);
-		text-align: center;
-		vertical-align: middle;
-	}
-
-	@media (max-width: 600px) {
-		.plan-comparison table.compact {
-			table-layout: fixed;
-			overflow-wrap: anywhere;
-		}
-
-		.plan-comparison table.compact th:first-child {
-			inline-size: 28%;
-		}
-	}
-
-	.plan-comparison th:first-child {
-		text-align: start;
-	}
-
-	.plan-comparison tbody tr:last-child > * {
-		border-block-end: 0;
+	.plan-ticket {
+		padding: 1.25rem;
+		border-radius: calc(var(--radius-card) - 2px) calc(var(--radius-card) - 2px) 0 0;
+		border-block-end: 2px dashed var(--ink);
+		background: var(--plan-paper);
+		color: var(--ink);
 	}
 
 	.plan-name {
-		color: var(--ink);
-		overflow-wrap: anywhere;
+		margin: 0 0 0.75rem;
+		font: 400 clamp(1.65rem, 1.25rem + 2vw, 2.75rem)/1.05 var(--font-display);
+		letter-spacing: -0.045em;
+		overflow-wrap: break-word;
 	}
 
-	.plan-name.yellow { background: var(--yellow); }
-	.plan-name.cyan { background: var(--cyan); }
-	.plan-name.pink { background: var(--pink); }
-
-	.plan-comparison th small {
-		display: block;
-		font-size: inherit;
-		font-weight: 400;
-		color: var(--mist);
+	@supports (-webkit-text-stroke: 1px black) {
+		.plan-name span {
+			color: var(--plan-paper);
+			-webkit-text-stroke: 2px var(--ink);
+			paint-order: stroke fill;
+		}
 	}
 
-	.plan-comparison tbody tr:nth-child(even) {
-		background: var(--ink);
+	@media (forced-colors: active) {
+		.plan-name span {
+			color: CanvasText;
+			-webkit-text-stroke: 0;
+		}
+	}
+
+	.plan-price {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.25rem 0.5rem;
+		margin: 0;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.plan-price strong {
+		font-size: clamp(1.25rem, 1rem + 1vw, 1.875rem);
+		line-height: 1.15;
+	}
+
+	.plan-benefits {
+		margin: 0;
+		padding-inline: 1.25rem;
+		font-size: 0.875rem;
+	}
+
+	.plan-benefits div {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(4.5rem, auto);
+		align-items: baseline;
+		gap: 0.75rem;
+		padding-block: 0.75rem;
+		border-block-end: 1px solid var(--ink-3);
+	}
+
+	.plan-benefits dd {
+		margin: 0;
+		text-align: end;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+
+	@media (min-width: 800px) {
+		.plan-grid {
+			grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+		}
+
+		@supports (grid-template-rows: subgrid) {
+			.plan-grid,
+			.plan-card {
+				row-gap: 0;
+			}
+
+			.plan-card {
+				grid-row: span calc(1 + var(--benefit-rows) + var(--action-rows));
+				grid-template-rows: subgrid;
+				margin-block-end: 1.25rem;
+			}
+
+			.plan-benefits {
+				display: grid;
+				grid-row: span var(--benefit-rows);
+				grid-template-rows: subgrid;
+			}
+		}
 	}
 
 	.comparison-note {
@@ -409,7 +451,7 @@ const jsonLd = planos.length
 		display: grid;
 		gap: 0.375rem;
 		padding: 1rem;
-		border: 2px solid var(--ink);
+		background: var(--surface-warm);
 		border-radius: var(--radius-card);
 		color: var(--ink);
 	}
@@ -419,20 +461,49 @@ const jsonLd = planos.length
 	}
 
 	.plan-action {
-		display: inline-grid;
-		min-block-size: 2.75rem;
-		place-items: center;
-		padding-inline: 0.25rem;
-		color: var(--yellow);
-		font-weight: 700;
-		text-decoration: underline;
-		text-underline-offset: 0.2em;
+		margin: 1rem 1.25rem 1.25rem;
+		min-inline-size: 0;
+		background: var(--plan-paper);
+		text-align: center;
+	}
+
+	.signup-choices,
+	.signup-contact,
+	.signup-confirm {
+		display: grid;
+		align-content: start;
+		gap: 1rem;
+		min-inline-size: 0;
+	}
+
+	@media (min-width: 960px) {
+		.assinar form {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+			column-gap: clamp(1.5rem, 4vw, 3rem);
+		}
+
+		.assinar form > :is(h2, .form-alert, .form-sucesso) {
+			grid-column: 1 / -1;
+		}
+
+		.signup-review,
+		.signup-confirm {
+			border-block-start: 2px dashed var(--ink-3);
+			padding-block-start: 1.25rem;
+		}
+
+		.signup-review {
+			align-content: start;
+		}
 	}
 
 	.regras,
 	.assinar {
-		max-inline-size: 44rem;
 		margin-bottom: clamp(2.5rem, 5vw, 3.5rem);
+	}
+
+	.regras {
+		max-inline-size: 44rem;
 	}
 
 	.regras h2 {
