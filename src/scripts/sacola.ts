@@ -4,53 +4,28 @@
  * vira "vazio", nunca um erro na página.
  */
 
-export type Line = { id: string; qty: number };
+/** A bag line. Name and price are kept from when it was added, for the checkout summary (the server re-prices). */
+export type Line = { id: string; qty: number; title?: string; price?: number };
 
-export type OrderStatus = 'AGUARDANDO_CONFIRMACAO' | 'PAGAMENTO_PENDENTE' | 'PAGO' | 'ENTREGUE' | 'RECUSADO' | 'CANCELADO' | 'EXPIRADO';
-export const ORDER_STATUSES: readonly OrderStatus[] = [
-	'AGUARDANDO_CONFIRMACAO',
-	'PAGAMENTO_PENDENTE',
-	'PAGO',
-	'ENTREGUE',
-	'RECUSADO',
-	'CANCELADO',
-	'EXPIRADO',
-];
-
-export type SavedOrder = {
-	id: string;
-	numero: number;
-	status: OrderStatus;
-	itens: { descricao: string; quantidade: number; precoUnitarioCentavos?: number }[];
-	totalCentavos: number;
-	validoAte: string | null;
-	motivo: string | null;
-	/** Desconto no Pix gravado no pedido; ausente/null = pedido antigo, vale o da página. */
-	descontoPixBp?: number | null;
-};
+/** Latest checkout order of this browser (the bag drawer and the checkout page link back to it). */
+export type SavedOrder = { id: string; numero: number };
 
 export const SACOLA_KEY = 'jokenpo:sacola';
 export const PEDIDO_KEY = 'jokenpo:pedido';
 
 const objeto = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
-const textoOuNull = (v: unknown) => v === null || v === undefined || typeof v === 'string';
 
 export const ehLinha = (v: unknown): v is Line =>
-	objeto(v) && typeof v.id === 'string' && v.id.length > 0 && Number.isInteger(v.qty) && (v.qty as number) > 0;
-
-export const ehStatus = (v: unknown): v is OrderStatus => ORDER_STATUSES.includes(v as OrderStatus);
-
-export const ehPedido = (v: unknown): v is SavedOrder =>
 	objeto(v) &&
 	typeof v.id === 'string' &&
-	Number.isInteger(v.numero) &&
-	ehStatus(v.status) &&
-	Number.isInteger(v.totalCentavos) &&
-	Array.isArray(v.itens) &&
-	v.itens.every((i) => objeto(i) && typeof i.descricao === 'string' && Number.isInteger(i.quantidade)) &&
-	textoOuNull(v.validoAte) &&
-	textoOuNull(v.motivo) &&
-	(v.descontoPixBp === undefined || v.descontoPixBp === null || Number.isInteger(v.descontoPixBp));
+	v.id.length > 0 &&
+	Number.isInteger(v.qty) &&
+	(v.qty as number) > 0 &&
+	(v.title === undefined || typeof v.title === 'string') &&
+	(v.price === undefined || Number.isInteger(v.price));
+
+export const ehPedido = (v: unknown): v is SavedOrder =>
+	objeto(v) && typeof v.id === 'string' && /^[0-9a-f-]{36}$/i.test(v.id) && Number.isInteger(v.numero);
 
 const ler = (chave: string): unknown => {
 	try {
@@ -77,12 +52,12 @@ export const lerSacola = (): Line[] => {
 export const gravarSacola = (linhas: Line[]) => gravar(SACOLA_KEY, linhas);
 
 /** Soma uma unidade do produto, até `max`. */
-export function adicionarNaSacola(id: string, max: number): 'ok' | 'no-maximo' | 'sem-armazenamento' {
+export function adicionarNaSacola(id: string, max: number, info: { title?: string; price?: number } = {}): 'ok' | 'no-maximo' | 'sem-armazenamento' {
 	const linhas = lerSacola();
 	const linha = linhas.find((l) => l.id === id);
 	if (linha && linha.qty >= max) return 'no-maximo';
 	if (linha) linha.qty += 1;
-	else linhas.push({ id, qty: 1 });
+	else linhas.push({ id, qty: 1, ...info });
 	return gravarSacola(linhas) ? 'ok' : 'sem-armazenamento';
 }
 

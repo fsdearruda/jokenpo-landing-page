@@ -3,6 +3,17 @@
 Landing page e loja da Jokenpo (jokenpo.cards): Astro 7, TypeScript estrito, CSS nativo, Decap CMS e
 Vercel. Estrutura, rotas e variáveis: `README.md`.
 
+## Code language (strict)
+
+- Write all new code in English: identifiers (variables, functions, types, files), comments, JSDoc, test names and
+  log messages. Never add Portuguese to code.
+- Only exceptions: (1) text that customers or store staff read (UI copy, emails, WhatsApp messages, the `mensagem` of
+  API errors) stays in Brazilian Portuguese; (2) existing names that are persisted or part of the sync contract
+  (database tables and columns, Prisma models and fields, fields in the contract file, API routes and JSON keys) keep
+  their current names. Renaming them needs a migration plan agreed with the owner.
+- When changing existing Portuguese code, write the new parts in English and translate the comments of the lines you
+  touch. Do not mass-rename existing identifiers in an unrelated change.
+
 ## Branches
 
 - Trabalhe a partir de `develop`: branch de tarefa saindo de `develop` e PR para `develop`. O `main` é produção
@@ -15,10 +26,11 @@ Vercel. Estrutura, rotas e variáveis: `README.md`.
 ```bash
 pnpm check        # confere a cópia do contrato do PDV + astro check
 pnpm test         # vitest: regras puras (contrato, estoque, Pix, saúde, conteúdo, sacola)
-pnpm test:integracao  # banco em memória (PGlite): pedidos, estoque, faxina e rotas /api
+pnpm test:integracao  # banco em memória (PGlite): pedidos, estoque, pagamentos, assinaturas, faxina e rotas /api
 pnpm build
 vercel env pull .env.local          # banco e Blob de preview: sem isso a /loja fica vazia no dev
 pnpm exec astro dev --background   # dev em segundo plano; `astro dev status|logs|stop`
+pnpm sandbox      # loja + Pix + assinatura locais: banco em memória, Mercado Pago e PC da loja de mentira
 ```
 
 Rode `pnpm check`, `pnpm test`, `pnpm test:integracao` (se mexer em banco ou rotas) e `pnpm build` depois de mudar código. Ao terminar, informe os arquivos
@@ -38,7 +50,8 @@ alterados, o resultado da validação e placeholders pendentes.
   `src/styles/global.css`). Evite visual genérico de IA.
 - Textos públicos e dados da loja: `docs/brand-content.md`.
 - Peças para redes sociais (não o site): `docs/style-guide.md`.
-- Pedidos, estoque ou rotas `/api/pdv*`: `docs/plano-api-pdv.md` e o protocolo em `docs/API-SITE.md` do PDV.
+- Pedidos, estoque, pagamento online, assinatura de membro ou rotas `/api/pdv*`, `/api/mercadopago`, `/api/membros`:
+  `docs/plano-api-pdv.md` e o protocolo em `docs/API-SITE.md` (e `docs/ASSINATURAS.md`) do PDV.
 
 ## Instruções para agentes
 

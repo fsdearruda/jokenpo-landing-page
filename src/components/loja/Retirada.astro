@@ -1,0 +1,47 @@
+---
+import { site } from '../../lib/content';
+
+/** Pickup details (the shop only does in-store pickup): place, address, opening hours and a map link. */
+const { location } = site;
+const openHours = site.hours
+	.filter((h) => !h.closed)
+	.map((h) => `${h.day.charAt(0)}${h.day.slice(1).toLowerCase()}, ${h.open}`)
+	.join(' · ');
+---
+
+<div class="retirada">
+	<p class="retirada-titulo">Retirada na loja</p>
+	<p>
+		{location.venue}<br />
+		{location.street}, {location.neighborhood}<br />
+		{openHours}
+	</p>
+	<a href={location.mapsUrl} target="_blank" rel="noopener noreferrer">Ver no mapa<span class="sr-only"> (abre em nova aba)</span></a>
+</div>
+
+<style>
+	.retirada {
+		display: grid;
+		gap: 0.25rem;
+		font-size: 0.875rem;
+		line-height: 1.5;
+	}
+
+	.retirada p {
+		margin: 0;
+	}
+
+	.retirada-titulo {
+		font-weight: 700;
+	}
+
+	.retirada a {
+		justify-self: start;
+		display: inline-flex;
+		align-items: center;
+		min-block-size: 44px;
+		color: inherit;
+		font-weight: 600;
+		text-underline-offset: 3px;
+	}
+</style>

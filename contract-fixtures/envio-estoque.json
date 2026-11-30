@@ -113,11 +113,106 @@
       "numeroPdv": 31,
       "status": "PAGAMENTO_PENDENTE",
       "validoAte": "2026-11-30T12:00:00.000Z",
-      "motivo": null
+      "motivo": null,
+      "totalPixCentavos": 7545
     }
   ],
   "loja": {
     "acrescimoCartaoBp": 0,
-    "descontoPixBp": 500
-  }
+    "descontoPixBp": 500,
+    "planos": [
+      {
+        "nivel": 1,
+        "nome": "JokenPlay",
+        "precoCentavos": 6000,
+        "inscricoes": 4,
+        "consumacaoCentavos": 1000,
+        "descontoBp": 0,
+        "weeklyBoardgameHours": 4,
+        "boardgameGuests": 1
+      },
+      {
+        "nivel": 2,
+        "nome": "JokenPlus",
+        "precoCentavos": 12000,
+        "inscricoes": 8,
+        "consumacaoCentavos": 1500,
+        "descontoBp": 0,
+        "weeklyBoardgameHours": 6,
+        "boardgameGuests": 2
+      },
+      {
+        "nivel": 3,
+        "nome": "JokenPro",
+        "precoCentavos": 18000,
+        "inscricoes": 12,
+        "consumacaoCentavos": 3000,
+        "descontoBp": 500,
+        "weeklyBoardgameHours": 8,
+        "boardgameGuests": 3
+      }
+    ]
+  },
+  "assinaturasCanceladas": [
+    "5b1d2c3e-0000-4000-8000-000000000003"
+  ],
+  "saldosAssinaturas": [
+    {
+      "assinaturaId": "5b1d2c3e-0000-4000-8000-000000000004",
+      "cicloInicio": "2026-11-10T15:00:00.000Z",
+      "cicloFim": "2026-12-10T15:00:00.000Z",
+      "inscricoesTotal": 8,
+      "inscricoesRestantes": 5,
+      "consumacaoTotalCentavos": 2000,
+      "consumacaoRestanteCentavos": 1250
+    }
+  ],
+  "boardgames": [
+    {
+      "id": "bg-catan",
+      "slug": "catan",
+      "name": "Catan",
+      "category": "grandes",
+      "players": "3–4 jogadores",
+      "tag": "Estratégia e negociação",
+      "publisher": "Devir Brasil",
+      "imageUrl": "catan.png",
+      "status": "DISPONIVEL",
+      "visibleOnSite": true,
+      "sortOrder": 11
+    }
+  ],
+  "tables": [
+    {
+      "id": "mesa-1",
+      "name": "Mesa 1",
+      "capacity": 4,
+      "active": true
+    }
+  ],
+  "customers": [
+    {
+      "customerId": "cli-1",
+      "cpfHash": "7281dfb5e8becca0a1c5e77c1268baacb0f983572b8c204fd8df72b24175b231",
+      "firstName": "Bia",
+      "email": "bia@exemplo.com",
+      "phoneLast4": "0001",
+      "hasPhone": true
+    }
+  ],
+  "reservations": [
+    {
+      "reservationId": "9c2e4a1f-0000-4000-8000-000000000001",
+      "customerEmail": "bia@exemplo.com",
+      "tableId": "mesa-1",
+      "tableName": "Mesa 1",
+      "boardgameId": "bg-catan",
+      "boardgameName": "Catan",
+      "status": "CONFIRMADA",
+      "startsAt": "2026-12-01T18:00:00.000Z",
+      "endsAt": "2026-12-01T20:00:00.000Z",
+      "people": 4,
+      "reason": null
+    }
+  ]
 }

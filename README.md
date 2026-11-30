@@ -69,8 +69,12 @@ O site só mostra e recebe pedidos.
   `Product`), listada no `/sitemap.xml`.
 - **Pedido**: a sacola pede nome e WhatsApp e cria o pedido, que fica **aguardando confirmação** até o PC da loja
   conferir o estoque (mesmo com o PC desligado na hora: ele aplica quando liga). Com estoque, a loja separa e o
-  cliente tem 48 h para pagar por Pix no WhatsApp; sem estoque, o pedido é recusado. O cliente acompanha na sacola.
+  cliente tem 48 h para pagar: no **Pix pelo próprio site** (Mercado Pago; a loja recebe sozinha) ou no WhatsApp; sem
+  estoque, o pedido é recusado. O cliente acompanha na sacola.
   Se o PC passar de 6 h sem mandar estoque (ou 30 min conectado com o estoque recusado), ou com `PEDIDOS_NO_SITE=false`, a sacola manda o pedido pelo WhatsApp.
+
+- **`/membros`**: assinatura mensal (planos vindos do PDV) no cartão recorrente ou Pix todo mês, e `/membros/conta`
+  (link por e-mail) para pagar o Pix do mês ou cancelar. Inscrições, consumação e desconto são usados no PDV.
 
 O PC da loja só faz chamadas de saída (rotas `/api/pdv-sync/*`, assinadas com HMAC); o site guarda uma cópia do
 catálogo e a fila de pedidos num Postgres (Neon) e as fotos no Vercel Blob. Operação do site:
@@ -147,6 +151,24 @@ pnpm exec astro dev logs
 pnpm exec astro dev stop
 ```
 
+### Sandbox: loja, Pix e assinatura sem dinheiro de verdade
+
+```bash
+pnpm sandbox
+```
+
+Sobe tudo nesta máquina: banco Postgres em memória (PGlite), migrações, um Mercado Pago de mentira, o
+servidor de dev e um "PC da loja" de mentira que manda o catálogo e os 3 planos e confirma os pedidos sozinho.
+Não usa o banco de preview, o Mercado Pago nem o Resend (os valores do sandbox passam por cima do `.env`) e abre
+a loja mesmo com `shop.enabled` desligado no CMS. Ctrl+C para tudo e nada fica salvo.
+
+- Loja: `http://localhost:4321/loja`. Peça, espere uns segundos o "Separado!", gere o Pix e pague em
+  `http://127.0.0.1:55433/_pay` (botão "Pay this Pix"). A tela do pedido vira "Pagamento recebido" sozinha.
+- Assinatura: `http://localhost:4321/membros` (CPF de teste válido: `529.982.247-25`). Para entrar depois pelo link do e-mail, o e-mail aparece no log do site (`pnpm exec astro dev logs | grep -A8 "sandbox mail"`). No cartão, o checkout
+  falso tem um botão "Approve card (test)" que volta para a página do membro. No Pix, pague em `/_pay`.
+
+Código em `scripts/sandbox/`.
+
 Para validar tipos, testes e build de produção:
 
 ```bash
@@ -174,7 +196,11 @@ Consulte [.env.example](.env.example). Nunca versione chaves ou segredos reais n
 | `PDV_SYNC_TOKEN` | Segredo compartilhado com o PC da loja (`SITE_SYNC_TOKEN` no PDV) | Sim, para a sincronização |
 | `CRON_SECRET` | Autoriza as rotas do Vercel Schedules (`vercel.json`): `saude-pdv` (alerta) e `manutencao-pdv` (faxina diária) | Sim, para alertas e faxina (só Production) |
 | `IP_HASH_SECRET` | Sal do hash de IP do limite de pedidos (sem ele, usa `PDV_SYNC_TOKEN`) | Recomendado |
-| `RESEND_API_KEY`, `RESEND_EMAIL_DOMAIN` | E-mail de alerta para contato@jokenpo.cards (integração Resend da Vercel; domínio verificado no DNS) | Sim, para os alertas |
+| `RESEND_API_KEY`, `RESEND_EMAIL_DOMAIN` | E-mail de alerta para contato@jokenpo.cards e e-mails aos membros (integração Resend da Vercel; domínio verificado no DNS) | Sim, para os alertas e a assinatura |
+| `MP_ACCESS_TOKEN` | Access Token de produção do Mercado Pago (mesma conta da maquininha do PDV): Pix dos pedidos e assinaturas | Para o pagamento online (sem ele, pedido é pago no WhatsApp e assinatura só no balcão) |
+| `MP_API_URL` | Local testing only: points the Mercado Pago client at a fake server on `http://localhost` (ignored in production and for any other host) | No |
+| `MP_PUBLIC_KEY` | Public Key da mesma aplicação do Mercado Pago: carrega o formulário de pagamento (Payment Brick) do checkout | Para o checkout |
+| `MP_WEBHOOK_SECRET` | Assinatura secreta dos avisos do Mercado Pago (Webhooks); com ela, aviso sem assinatura válida é recusado | Recomendado |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob das fotos de produto enviadas pelo PDV | Sim (criada pela integração) |
 | `DATABASE_URL_UNPOOLED` | Conexão direta do Neon, usada só pelas migrações (`scripts/db-migrate.mjs`) | Não (criada pela integração; sem ela usa `DATABASE_URL`) |
 | `PDV_REPO_DIR` | Pasta local do repositório do PDV para `pnpm sync:contract` | Não (padrão `../jokenpo-pdv`) |

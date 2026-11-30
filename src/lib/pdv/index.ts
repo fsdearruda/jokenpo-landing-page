@@ -1,4 +1,5 @@
 import { PEDIDOS_NO_SITE } from 'astro:env/server';
+import { ErroMercadoPago } from '../mp/cliente';
 import { cloudPdv } from './cloud';
 import { PdvError, type PdvClient } from './types';
 
@@ -35,6 +36,10 @@ export const handle = async (operation: (pdv: PdvClient) => Promise<unknown>) =>
 	} catch (error) {
 		if (error instanceof PdvError) {
 			return json({ erro: { codigo: error.code, mensagem: error.message, detalhes: error.details } }, error.status);
+		}
+		if (error instanceof ErroMercadoPago) {
+			console.error('[mercadopago]', error.message);
+			return json({ erro: { codigo: 'MERCADO_PAGO', mensagem: 'Não foi possível processar o pagamento. Tente novamente.' } }, 502);
 		}
 		console.error('[pdv] erro inesperado', error instanceof Error ? error.message : error);
 		return json({ erro: { codigo: 'ERRO_INTERNO', mensagem: 'Não deu para falar com o PDV agora.' } }, 500);
