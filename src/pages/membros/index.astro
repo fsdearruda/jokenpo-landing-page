@@ -27,6 +27,7 @@ const guestLabel = (count: number) => (count === 1 ? '1 pessoa adicional' : `${c
 const whatsappTexto = encodeURIComponent('Oi, Jokenpo! Quero saber da assinatura.');
 const membershipContact = `https://wa.me/${whatsappNumber}?text=${whatsappTexto}`;
 const hasBoardgameHours = planos.some((plan) => (plan.weeklyBoardgameHours ?? 0) > 0);
+const hasGuests = planos.some((plan) => (plan.weeklyBoardgameHours ?? 0) > 0 && (plan.boardgameGuests ?? 0) > 0);
 const hasDiscount = planos.some((plan) => plan.descontoBp > 0);
 const regras = [
 	{
@@ -75,8 +76,8 @@ const jsonLd = planos.length
 	<div class="membros" data-membros>
 		<header class="membros-intro">
 			<h1>Assinatura <span>Jokenpo</span></h1>
-			<p class="membros-lead">Compare as inscrições em torneios, a consumação na loja e as horas de boardgame de cada plano.</p>
-			<a class="button membros-entrar" href="/membros/entrar">Acessar minha assinatura</a>
+			<p class="membros-lead">Planos mensais para jogar na Jokenpo, em Natal. Compare as inscrições em torneios, a consumação e as horas de boardgame.</p>
+			<p class="member-access">Já tem um plano? <a href="/membros/entrar">Acessar minha assinatura</a></p>
 		</header>
 
 		{
@@ -115,23 +116,26 @@ const jsonLd = planos.length
 									{planos.map((plan) => <td><strong>{brl(plan.precoCentavos)}</strong></td>)}
 								</tr>
 								<tr>
-									<th scope="row">Inscrições em torneios por mês</th>
+									<th scope="row">Inscrições em torneios <small>por mês</small></th>
 									{planos.map((plan) => <td>{plan.inscricoes}</td>)}
 								</tr>
 								<tr>
-									<th scope="row">Consumação por mês</th>
+									<th scope="row">Consumação <small>por mês</small></th>
 									{planos.map((plan) => <td>{brl(plan.consumacaoCentavos)}</td>)}
 								</tr>
 								{hasBoardgameHours && (
 									<tr>
-										<th scope="row">Boardgame por semana</th>
+										<th scope="row">Boardgame <small>por semana</small></th>
 										{planos.map((plan) => (
-											<td>
-												{(plan.weeklyBoardgameHours ?? 0) > 0 ? (
-													<>{plan.weeklyBoardgameHours} h
-													{(plan.boardgameGuests ?? 0) > 0 && <small>{guestLabel(plan.boardgameGuests ?? 0)}</small>}</>
-												) : 'Não incluso'}
-											</td>
+											<td>{plan.weeklyBoardgameHours ? `${plan.weeklyBoardgameHours} h` : 'Não incluso'}</td>
+										))}
+									</tr>
+								)}
+								{hasGuests && (
+									<tr>
+										<th scope="row">Acompanhantes <small>no boardgame</small></th>
+										{planos.map((plan) => (
+											<td>{plan.weeklyBoardgameHours && plan.boardgameGuests ? plan.boardgameGuests : 'Não incluso'}</td>
 										))}
 									</tr>
 								)}
@@ -148,7 +152,7 @@ const jsonLd = planos.length
 										<th scope="row">Assinar</th>
 										{planos.map((plan) => (
 											<td>
-												<a class="plan-action" href="#assinar" data-plano={plan.nivel} aria-label={`Escolher plano: ${plan.nome}`}>
+												<a class="plan-action" href="#assinar" data-plano={plan.nivel} aria-label={`Escolher ${plan.nome}`}>
 													Escolher
 												</a>
 											</td>
@@ -158,25 +162,16 @@ const jsonLd = planos.length
 							</tbody>
 						</table>
 					</div>
+					<p class="comparison-note">A consumação é um crédito para usar na loja. <a href="#regras">Ver regras dos planos</a></p>
 				</section>
 			)
 		}
 
-		<section class="regras" aria-labelledby="regras-titulo">
-			<h2 id="regras-titulo">Como funciona</h2>
-			<ul role="list">
-				{regras.map((r) => (
-					<li>
-						<b>{r.lead}</b> {r.text}
-					</li>
-				))}
-			</ul>
-		</section>
 
 		{
 			planos.length > 0 && assinaturaOnline && (
 				<section class="assinar" id="assinar" aria-labelledby="assinar-titulo">
-					<form class="form-panel form-grid" data-role="form" novalidate>
+					<form class="form-panel form-grid" method="post" data-role="form" novalidate>
 						<h2 id="assinar-titulo" tabindex="-1">Dados da assinatura</h2>
 						<p class="form-alert" id="m-erro" data-role="erro" role="alert" hidden></p>
 						<p class="form-sucesso" data-role="sucesso" role="status" hidden></p>
@@ -184,7 +179,7 @@ const jsonLd = planos.length
 							<legend class="form-legend">Plano</legend>
 							{planos.map((p) => (
 								<label class="form-choice">
-									<input type="radio" name="nivel" value={p.nivel} required checked={p.nivel === planos[0].nivel} />
+									<input type="radio" name="nivel" value={p.nivel} data-plan-name={p.nome} data-plan-price={brl(p.precoCentavos)} required checked={p.nivel === planos[0].nivel} />
 									<span>
 										{p.nome} · {brl(p.precoCentavos)}/mês
 									</span>
@@ -194,17 +189,17 @@ const jsonLd = planos.length
 						<fieldset class="form-choices">
 							<legend class="form-legend">Forma de pagamento</legend>
 							<label class="form-choice">
-								<input type="radio" name="forma" value="CARTAO" checked />
+								<input type="radio" name="forma" value="CARTAO" required />
 								<span>
 									Cartão de crédito
 									<small>Cobrança automática todo mês pelo Mercado Pago.</small>
 								</span>
 							</label>
 							<label class="form-choice">
-								<input type="radio" name="forma" value="PIX" />
+								<input type="radio" name="forma" value="PIX" required />
 								<span>
 									Pix mensal
-									<small>Enviamos o Pix do próximo mês por e-mail 5 dias antes do vencimento.</small>
+									<small>Você paga manualmente a cada mês. Enviamos o link por e-mail 5 dias antes do vencimento.</small>
 								</span>
 							</label>
 						</fieldset>
@@ -226,16 +221,32 @@ const jsonLd = planos.length
 							<label for="m-telefone">Celular com DDD</label>
 							<input class="form-input" id="m-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="16" required />
 						</div>
+						<div class="signup-review">
+							<p><strong data-role="chosen-plan">{planos[0].nome}</strong> · <span data-role="chosen-price">{brl(planos[0].precoCentavos)}</span> por mês</p>
+							<p data-role="payment-terms">Escolha como você quer pagar.</p>
+							<p>Inscrições e consumação não usadas vencem no fim do mês pago. Horas de boardgame vencem no fim da semana.</p>
+						</div>
 						<label class="form-check">
 							<input type="checkbox" name="aceite" required />
-							<span>Concordo com a renovação mensal até o cancelamento e sei que saldos não usados vencem no mês.</span>
+							<span>Concordo com a forma de pagamento e a validade dos benefícios descritas acima.</span>
 						</label>
-						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Assinar agora</button>
+						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar para o pagamento</button>
 						<p class="form-help">O pagamento é feito no Mercado Pago. A loja não tem acesso aos dados do seu cartão.</p>
 					</form>
 				</section>
 			)
 		}
+
+		<section id="regras" class="regras" aria-labelledby="regras-titulo">
+			<h2 id="regras-titulo">Regras dos planos</h2>
+			<ul role="list">
+				{regras.map((r) => (
+					<li>
+						<b>{r.lead}</b> {r.text}
+					</li>
+				))}
+			</ul>
+		</section>
 
 		<p class="voltar">
 			<a href="/"><Icon name="lucide:chevron-left" size={16} weight={3} /> Voltar para o início</a>
@@ -269,12 +280,20 @@ const jsonLd = planos.length
 		color: var(--yellow);
 	}
 
-	.membros-entrar {
-		margin-block-start: 1rem;
-		border-color: var(--cyan);
-		background: var(--ink);
-		color: var(--white);
+	.member-access {
+		margin-block: 0.75rem 0;
+		color: var(--mist);
 	}
+
+	.member-access a,
+	.comparison-note a {
+		display: inline-block;
+		padding-block: 0.375rem;
+		color: var(--cyan);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
 
 	.membros-lead {
 		max-inline-size: 38rem;
@@ -315,7 +334,7 @@ const jsonLd = planos.length
 
 	.plan-comparison {
 		overflow-x: auto;
-		margin-block-end: clamp(2rem, 5vw, 3.5rem);
+		margin-block-end: 0.5rem;
 		border: 2px solid var(--ink-3);
 		border-radius: var(--radius-card);
 		background: var(--ink-2);
@@ -369,10 +388,34 @@ const jsonLd = planos.length
 	.plan-name.cyan { background: var(--cyan); }
 	.plan-name.pink { background: var(--pink); }
 
-	.plan-comparison td small {
+	.plan-comparison th small {
 		display: block;
 		font-size: inherit;
+		font-weight: 400;
 		color: var(--mist);
+	}
+
+	.plan-comparison tbody tr:nth-child(even) {
+		background: var(--ink);
+	}
+
+	.comparison-note {
+		margin: 0 0 clamp(1.5rem, 4vw, 3rem);
+		color: var(--mist);
+		font-size: 0.875rem;
+	}
+
+	.signup-review {
+		display: grid;
+		gap: 0.375rem;
+		padding: 1rem;
+		border: 2px solid var(--ink);
+		border-radius: var(--radius-card);
+		color: var(--ink);
+	}
+
+	.signup-review p {
+		margin: 0;
 	}
 
 	.plan-action {

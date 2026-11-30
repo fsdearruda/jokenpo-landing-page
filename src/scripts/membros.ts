@@ -1,5 +1,5 @@
 /**
- * /membros in the browser: pick a plan from its card, CPF and WhatsApp masks, check the form and post it to
+ * /membros in the browser: pick a plan from the comparison, CPF and WhatsApp masks, check the form and post it to
  * /api/membros. The answer sends the visitor to Mercado Pago (card) or to the subscription page (Pix).
  */
 import { initBotId } from 'botid/client/core';
@@ -16,12 +16,43 @@ if (root && form) {
 	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 	errorBox.tabIndex = -1;
 
+	const planName = $('[data-role="chosen-plan"]');
+	const planPrice = $('[data-role="chosen-price"]');
+	const paymentTerms = $('[data-role="payment-terms"]');
+	const updateReview = () => {
+		const plan = form.querySelector<HTMLInputElement>('input[name="nivel"]:checked');
+		const method = form.querySelector<HTMLInputElement>('input[name="forma"]:checked')?.value;
+		planName.textContent = plan?.dataset.planName ?? '';
+		planPrice.textContent = plan?.dataset.planPrice ?? '';
+		const card = method === 'CARTAO';
+		const pix = method === 'PIX';
+		paymentTerms.textContent = card
+			? 'Cartão de crédito. Cobrança automática todo mês até o cancelamento.'
+			: pix
+				? 'Pix mensal. Você paga a cada mês, sem débito automático.'
+				: 'Escolha como você quer pagar.';
+		if (!submit.disabled) {
+			submit.textContent = card
+				? 'Continuar no Mercado Pago'
+				: pix
+					? 'Continuar para pagar com Pix'
+					: 'Continuar para o pagamento';
+		}
+	};
+	form.addEventListener('change', updateReview);
+	window.addEventListener('pageshow', (event) => {
+		if (event.persisted) submit.disabled = false;
+		updateReview();
+	});
+	updateReview();
+
 	// "Escolher plano" selects that plan in the form and moves there
 	root.querySelectorAll<HTMLAnchorElement>('[data-plano]').forEach((link) =>
 		link.addEventListener('click', (event) => {
 			event.preventDefault();
 			const radio = form.querySelector<HTMLInputElement>(`input[name="nivel"][value="${link.dataset.plano}"]`);
 			if (radio) radio.checked = true;
+			updateReview();
 			registrar('assinatura-plano', { nivel: Number(link.dataset.plano) });
 			const heading = document.getElementById('assinar-titulo');
 			heading?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
@@ -58,16 +89,26 @@ if (root && form) {
 	// room for a pasted "+55 (84) 9 0000-0000" before the mask trims it
 	field('telefone').maxLength = 20;
 
+	const clearError = () => {
+		errorBox.hidden = true;
+		form.querySelectorAll('[aria-invalid]').forEach((element) => {
+			element.removeAttribute('aria-invalid');
+			const hintIds = (element.getAttribute('aria-describedby') ?? '').split(/\s+/)
+				.filter((id) => id && id !== errorBox.id);
+			if (hintIds.length) element.setAttribute('aria-describedby', hintIds.join(' '));
+			else element.removeAttribute('aria-describedby');
+		});
+	};
+
 	const showError = (message: string, name?: string) => {
 		successBox.hidden = true;
 		errorBox.textContent = message;
 		errorBox.hidden = false;
-		form.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
 		const target = name ? (form.elements.namedItem(name) as HTMLInputElement | RadioNodeList | null) : null;
 		const el = target instanceof RadioNodeList ? (target[0] as HTMLInputElement) : target;
 		if (el) {
 			el.setAttribute('aria-invalid', 'true');
-			el.setAttribute('aria-describedby', 'm-erro');
+			el.setAttribute('aria-describedby', [el.getAttribute('aria-describedby'), errorBox.id].filter(Boolean).join(' '));
 			el.focus();
 		} else {
 			errorBox.focus(); // no field to blame: focus the message instead of leaving focus on a disabled button
@@ -77,7 +118,8 @@ if (root && form) {
 	form.addEventListener('focusin', () => registrar('assinatura-iniciar'), { once: true });
 	form.addEventListener('submit', async (event) => {
 		event.preventDefault();
-		errorBox.hidden = true;
+		clearError();
+		successBox.hidden = true;
 		const data = {
 			nivel: Number((form.elements.namedItem('nivel') as RadioNodeList).value),
 			forma: (form.elements.namedItem('forma') as RadioNodeList).value,
@@ -87,6 +129,7 @@ if (root && form) {
 			telefone: field('telefone').value,
 			aceite: field('aceite').checked,
 		};
+		if (!data.forma) return showError('Escolha cartão de crédito ou Pix mensal.', 'forma');
 		if (data.nome.length < 2) return showError('Informe seu nome completo.', 'nome');
 		if (data.cpf.replace(/\D/g, '').length !== 11) return showError('Informe um CPF válido com 11 dígitos.', 'cpf');
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showError('Informe um e-mail válido.', 'email');
@@ -128,7 +171,7 @@ if (root && form) {
 		} finally {
 			if (!leaving) {
 				submit.disabled = false;
-				submit.textContent = 'Assinar agora';
+				updateReview();
 			}
 		}
 	});
