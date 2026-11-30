@@ -5,14 +5,19 @@
  */
 const base = (process.env.DEPLOY_URL ?? 'http://localhost:4321').replace(/\/$/, '');
 const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+// Vercel sends `x-robots-tag: noindex` on every preview, so "blocked from indexing" only means something in production.
+const isProduction = /^https:\/\/(www\.)?jokenpo\.cards$/.test(base);
+// /loja redirects home while the shop is off in site.json; the workflow sets LH_SHOP=1 only when it answers 200.
+const urls = [`${base}/`, `${base}/membros`, ...(process.env.LH_SHOP === '1' ? [`${base}/loja`] : [])];
 
 module.exports = {
 	ci: {
 		collect: {
-			url: [`${base}/`, `${base}/loja`],
+			url: urls,
 			numberOfRuns: 3,
 			settings: {
 				chromeFlags: '--no-sandbox',
+				...(isProduction ? {} : { skipAudits: ['is-crawlable'] }),
 				...(bypass ? { extraHeaders: JSON.stringify({ 'x-vercel-protection-bypass': bypass, 'x-vercel-set-bypass-cookie': 'true' }) } : {}),
 			},
 		},
