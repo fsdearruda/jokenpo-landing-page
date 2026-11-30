@@ -63,6 +63,22 @@ describe('POST /api/pdv/pedidos', () => {
 		expect((await r.json()).erro).toMatchObject({ codigo: 'ESTOQUE_INSUFICIENTE', detalhes: [{ produtoId: 'p1', disponivel: 3 }] });
 	});
 
+	it('account opt-in: a bad CPF is refused before the order exists', async () => {
+		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000', emailContato: 'ana@exemplo.com', criarConta: { cpf: '111.111.111-11' } })));
+		expect(r.status).toBe(400);
+		expect((await r.json()).erro.detalhes).toEqual({ campo: 'cpf' });
+		expect((await sql()`SELECT count(*)::int AS n FROM pdv_pedido`)[0].n).toBe(0);
+	});
+
+	it('account opt-in: the order goes through even when the activation e-mail cannot be sent', async () => {
+		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000', emailContato: 'ana@exemplo.com', criarConta: { cpf: '529.982.247-25' } })));
+		expect(r.status).toBe(200);
+		const pedido = await r.json();
+		// no Resend key in tests: the e-mail fails, the order stands and is linked to the e-mail
+		expect(pedido).toMatchObject({ status: 'AGUARDANDO_PAGAMENTO', conta: 'FALHOU' });
+		expect((await sql()`SELECT conta_email FROM pdv_pedido WHERE id = ${pedido.id}`)[0].conta_email).toBe('ana@exemplo.com');
+	});
+
 	it('recusa pedido com a loja desligada no CMS', async () => {
 		site.shop.enabled = false;
 		const r = await criarPedido(ctx(post({ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990000', emailContato: 'ana@exemplo.com' })));

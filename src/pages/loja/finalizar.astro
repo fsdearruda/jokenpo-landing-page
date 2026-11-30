@@ -107,9 +107,24 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 										<input class="form-input" id="c-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="20" required aria-describedby="c-telefone-erro" />
 										<p class="form-error" id="c-telefone-erro"></p>
 									</div>
+									<div class="conta-optin" data-role="conta-optin">
+										<label class="form-choice">
+											<input type="checkbox" name="criarConta" aria-describedby="c-conta-ajuda" />
+											<span>
+												<span class="conta-optin-titulo">Criar minha conta na Jokenpo <span class="selo">Recomendado</span></span>
+												<small id="c-conta-ajuda">Acompanhe seus pedidos e veja os benefícios do seu plano em Minha conta.</small>
+											</span>
+										</label>
+										<div class="form-field" data-role="conta-cpf" hidden>
+											<label for="c-cpf">CPF</label>
+											<input class="form-input" id="c-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" maxlength="14" aria-describedby="c-cpf-erro" />
+											<p class="form-error" id="c-cpf-erro"></p>
+										</div>
+									</div>
 									<button type="submit" class="button button-yellow form-submit" data-role="continuar">Continuar para pagamento</button>
 								</form>
 								<div class="dados-resumo" data-role="dados-resumo" hidden></div>
+								<p class="checkout-account" data-role="conta-status" role="status" hidden></p>
 								<form id="c-sair" method="post" action="/api/membros/sair?voltar=finalizar" hidden></form>
 							</section>
 
@@ -441,8 +456,44 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 		flex: none;
 	}
 
-	.form-field[hidden] {
+	.form-field[hidden],
+	.conta-optin[hidden] {
 		display: none;
+	}
+
+	.conta-optin {
+		display: grid;
+		gap: 0.75rem;
+	}
+
+	.conta-optin-titulo {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
+		font-weight: 700;
+	}
+
+	/* "Recomendado": small tilted sticker, the brand's badge (DESIGN.md) */
+	.selo {
+		display: inline-block;
+		padding: 0.125rem 0.5rem;
+		border: 1.5px solid var(--ink);
+		border-radius: var(--radius-pill);
+		background: var(--yellow);
+		color: var(--ink);
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		line-height: 1.4;
+		text-transform: uppercase;
+		transform: rotate(-2deg);
+	}
+
+	@media (forced-colors: active) {
+		.selo {
+			border-color: CanvasText;
+		}
 	}
 
 	.link-botao {

@@ -4,7 +4,8 @@ import { handle, json, pedidosNoSite, readJson, type CriarPedidoInput } from '..
 import { dentroDoLimite, hashIp } from '../../../../lib/pdv/limite';
 import { site } from '../../../../lib/content';
 import { mercadoPagoConfigurado } from '../../../../lib/mp/cliente';
-import { signedInSubscriber } from '../../../../lib/customer-account';
+import { checkCheckoutCpf, requestAccountAtCheckout, signedInSubscriber } from '../../../../lib/customer-account';
+import { PdvError } from '../../../../lib/pdv/types';
 import { sessaoDaRequisicao } from '../../../../lib/sessao-http';
 
 export const prerender = false;
@@ -12,7 +13,9 @@ export const prerender = false;
 /**
  * POST /api/pdv/pedidos — checkout: creates a pickup order waiting for payment (the units are held while the customer
  * pays; the store PC gets it with the approved payment). Body: `{ itens: [{ produtoId, quantidade }], nomeContato,
- * telefoneContato, emailContato }`. Without Mercado Pago the shop takes orders by WhatsApp only.
+ * telefoneContato, emailContato, criarConta?: { cpf } }`. Without Mercado Pago the shop takes orders by WhatsApp only.
+ * `criarConta` (first-time buyer, not signed in): after the order exists, e-mails the account activation link and
+ * answers `conta: 'LINK_ENVIADO' | 'CONTA_EXISTENTE' | 'FALHOU'` next to the order; the order never fails because of it.
  */
 export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	let ip: string | undefined;
@@ -36,24 +39,42 @@ export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	if (!request.headers.get('content-type')?.includes('application/json')) {
 		return json({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'Envie JSON.' } }, 415);
 	}
-	const body = (await readJson(request)) as Partial<CriarPedidoInput> | null;
+	const body = (await readJson(request)) as (Partial<CriarPedidoInput> & { criarConta?: { cpf?: unknown } }) | null;
 	if (!body || typeof body !== 'object') {
 		return json({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'JSON inválido.' } }, 400);
 	}
 	// Signed in with a store account: the order goes under the account e-mail (that is how it is linked to the customer)
 	const signedIn = await (async () => signedInSubscriber(await sessaoDaRequisicao(cookies)))().catch(() => null);
 	if (signedIn) body.emailContato = signedIn.email;
-	return handle((pdv) =>
-		pdv.criarPedido(
-			{
-				itens: Array.isArray(body.itens) ? body.itens : [],
-				nomeContato: String(body.nomeContato ?? ''),
-				telefoneContato: String(body.telefoneContato ?? ''),
-				emailContato: String(body.emailContato ?? ''),
-			},
-			{ ipHash: ip ? hashIp(ip) : undefined },
-		),
-	);
+	// Account opt-in: a bad CPF is answered before the order holds any stock
+	let accountCpf: string | null = null;
+	if (!signedIn && body.criarConta && typeof body.criarConta === 'object') {
+		try {
+			accountCpf = checkCheckoutCpf(body.criarConta.cpf);
+		} catch (error) {
+			if (error instanceof PdvError) return json({ erro: { codigo: error.code, mensagem: error.message, detalhes: { campo: 'cpf' } } }, error.status);
+			throw error;
+		}
+	}
+	const contact = {
+		nomeContato: String(body.nomeContato ?? ''),
+		telefoneContato: String(body.telefoneContato ?? ''),
+		emailContato: String(body.emailContato ?? ''),
+	};
+	return handle(async (pdv) => {
+		const order = await pdv.criarPedido(
+			{ itens: Array.isArray(body.itens) ? body.itens : [], ...contact },
+			{ ipHash: ip ? hashIp(ip) : undefined, accountRequested: accountCpf !== null },
+		);
+		if (accountCpf === null) return order;
+		const conta = await requestAccountAtCheckout({
+			nome: contact.nomeContato,
+			cpf: accountCpf,
+			email: contact.emailContato,
+			telefone: contact.telefoneContato,
+		});
+		return { ...order, conta };
+	});
 };
 
 /** BotID da Vercel (a sacola da /loja registra esta rota). Fora da Vercel/em dev responde humano. */

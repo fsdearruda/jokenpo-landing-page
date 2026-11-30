@@ -188,7 +188,7 @@ class CloudPdv implements PdvClient {
 	 * Checkout: creates the order waiting for payment (no event for the store PC yet; it goes with the approved
 	 * payment, see pagamentos.ts `aprovar`). The units are held on the site for MINUTOS_PARA_PAGAR.
 	 */
-	async criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string }): Promise<PedidoPublico> {
+	async criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string; accountRequested?: boolean }): Promise<PedidoPublico> {
 		const { nome, telefone, email, quantidades } = validarPedido(input);
 		const ids = [...quantidades.keys()];
 		const ipHash = origem?.ipHash ?? null;
@@ -259,9 +259,14 @@ class CloudPdv implements PdvClient {
 			// A member's order is listed on their subscription page (matched by e-mail, kept after the contact is masked)
 			const [membro] = await tx<{ id: string }[]>`
 				SELECT id FROM membro WHERE email <> '' AND lower(email) = lower(${email}) ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
+			// Listed on the account overview when the e-mail has a store account or the buyer asked for one (see 014)
+			const [customer] = membro || origem?.accountRequested
+				? []
+				: await tx<{ id: string }[]>`SELECT id FROM pdv_customer WHERE email IS NOT NULL AND lower(email) = lower(${email}) LIMIT 1`;
+			const accountEmail = membro || customer || origem?.accountRequested ? email.toLowerCase() : null;
 			const [pedido] = await tx<LinhaPedido[]>`
-				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos, membro_id)
-				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix}, ${membro?.id ?? null})
+				INSERT INTO pdv_pedido (id, status, itens, total_centavos, nome_contato, telefone_contato, email_contato, ip_hash, desconto_pix_bp, total_pix_centavos, membro_id, conta_email)
+				VALUES (${id}, 'AGUARDANDO_PAGAMENTO', ${tx.json(itens)}, ${total}, ${nome}, ${telefone}, ${email}, ${ipHash}, ${descontoPixBp}, ${totalPix}, ${membro?.id ?? null}, ${accountEmail})
 				RETURNING *`;
 			return publico(pedido);
 		});

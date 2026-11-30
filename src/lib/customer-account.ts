@@ -93,8 +93,11 @@ export async function requestEmailCompletion(input: { cpf: unknown; email: unkno
 	await sendVerificationLink(email, customer.first_name, { kind: 'LINK_EMAIL', customerId: customer.id });
 }
 
-/** Start full registration for a visitor whose CPF does not exist in the store PDV yet. */
-export async function requestCustomerSignup(input: { nome: unknown; cpf: unknown; email: unknown; telefone: unknown }): Promise<void> {
+/** Start full registration for a visitor whose CPF does not exist in the store PDV yet. True when the link went out. */
+export async function requestCustomerSignup(
+	input: { nome: unknown; cpf: unknown; email: unknown; telefone: unknown },
+	options: { longLink?: boolean } = {},
+): Promise<boolean> {
 	const name = String(input.nome ?? '').trim().replace(/\s+/g, ' ');
 	if (name.length < 2 || name.length > 80) throw new PdvError('DADOS_INVALIDOS', 'Informe seu nome completo.', 400);
 	const cpf = cleanCpfOrThrow(input.cpf);
@@ -112,7 +115,30 @@ export async function requestCustomerSignup(input: { nome: unknown; cpf: unknown
 		throw new PdvError('STATUS_INVALIDO', 'Já existe um cadastro com este CPF ou e-mail. Volte e entre normalmente.', 409);
 	}
 
-	await sendVerificationLink(email, name.split(' ')[0], { kind: 'SIGNUP', name, cpf, phone });
+	return sendVerificationLink(email, name.split(' ')[0], { kind: 'SIGNUP', name, cpf, phone }, options.longLink);
+}
+
+/** Checks the CPF typed for the account opt-in at checkout, before the order exists. Throws DADOS_INVALIDOS. */
+export const checkCheckoutCpf = (raw: unknown) => cleanCpfOrThrow(raw);
+
+export type CheckoutAccountResult = 'LINK_ENVIADO' | 'CONTA_EXISTENTE' | 'FALHOU';
+
+/**
+ * Account opt-in at checkout, after the order was created: e-mails the activation link (valid for days). When the CPF
+ * or e-mail already has an account, e-mails a login link instead (only if the e-mail is the account's). Never throws:
+ * the purchase goes on whatever happens here.
+ */
+export async function requestAccountAtCheckout(input: { nome: string; cpf: string; email: string; telefone: string }): Promise<CheckoutAccountResult> {
+	try {
+		return (await requestCustomerSignup(input, { longLink: true })) ? 'LINK_ENVIADO' : 'FALHOU';
+	} catch (error) {
+		if (error instanceof PdvError && error.code === 'STATUS_INVALIDO') {
+			await pedirLinkDeLogin(normalizarEmail(input.email), true).catch(() => false);
+			return 'CONTA_EXISTENTE';
+		}
+		console.error('[checkout] account opt-in failed', error instanceof Error ? error.message : error);
+		return 'FALHOU';
+	}
 }
 
 /**

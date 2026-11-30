@@ -121,6 +121,26 @@ if (found) {
 		phone.setSelectionRange(pos, pos);
 	});
 
+	/* Account opt-in (first-time buyers): ticking it asks for the CPF, the one thing an account needs on top of the contact */
+	const accountOptIn = $('[data-role="conta-optin"]');
+	const accountCheck = field('criarConta');
+	const cpfBox = $('[data-role="conta-cpf"]');
+	const cpf = field('cpf');
+	accountCheck.addEventListener('change', () => {
+		cpfBox.hidden = !accountCheck.checked;
+		cpf.required = accountCheck.checked;
+		if (accountCheck.checked) cpf.focus();
+	});
+	cpf.addEventListener('input', () => {
+		const d = cpf.value.replace(/\D/g, '').slice(0, 11);
+		cpf.value = d.replace(/^(\d{3})(\d)/, '$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d{1,2})$/, '.$1-$2');
+	});
+	const accountMessages: Record<string, string> = {
+		LINK_ENVIADO: 'Enviamos um link para o seu e-mail para ativar sua conta.',
+		CONTA_EXISTENTE: 'Você já tem conta. Se o e-mail conferir, enviamos um link de acesso e o pedido aparecerá em Minha conta.',
+		FALHOU: 'Seu pedido está garantido, mas não deu para criar a conta agora. Tente depois em Minha conta.',
+	};
+
 	/* Who is buying: a signed-in store customer (account e-mail, also enforced by the server) or a first-timer.
 	   The contact fields stay behind the "Já é cliente?" step until one of the two is clear. */
 	const gate = $('[data-role="gate"]');
@@ -145,6 +165,8 @@ if (found) {
 			$('[data-role="signed-in-email"]').textContent = client.maskedEmail;
 			$('[data-role="signed-in"]').hidden = false;
 			newNote.hidden = true;
+			accountOptIn.hidden = true; // already has an account
+			accountCheck.checked = false;
 			// the server uses the account e-mail anyway: fill it and keep the field out of the way
 			const email = field('email');
 			email.value = client.email;
@@ -162,13 +184,22 @@ if (found) {
 		if (data.nome.length < 2) return showFormError('Informe seu nome completo.', 'nome');
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showFormError('Informe um e-mail válido.', 'email');
 		if (data.telefone.length < 10) return showFormError('Informe um celular válido com DDD.', 'telefone');
+		const wantsAccount = accountCheck.checked && !accountOptIn.hidden;
+		const cpfDigits = cpf.value.replace(/\D/g, '');
+		if (wantsAccount && cpfDigits.length !== 11) return showFormError('Informe um CPF válido.', 'cpf');
 		continueButton.disabled = true;
 		continueButton.textContent = 'Enviando…';
 		try {
 			const response = await fetch('/api/pdv/pedidos', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json', accept: 'application/json' },
-				body: JSON.stringify({ itens: bag.map((l) => ({ produtoId: l.id, quantidade: l.qty })), nomeContato: data.nome, telefoneContato: data.telefone, emailContato: data.email }),
+				body: JSON.stringify({
+					itens: bag.map((l) => ({ produtoId: l.id, quantidade: l.qty })),
+					nomeContato: data.nome,
+					telefoneContato: data.telefone,
+					emailContato: data.email,
+					...(wantsAccount ? { criarConta: { cpf: cpfDigits } } : {}),
+				}),
 			});
 			const body: unknown = await response.json().catch(() => null);
 			if (!response.ok) {
@@ -181,6 +212,13 @@ if (found) {
 				return showFormError(erro?.mensagem ?? 'Não foi possível concluir o pedido. Tente novamente.', campo);
 			}
 			order = body as Order;
+			const accountResult = (body as { conta?: string }).conta;
+			if (accountResult && accountMessages[accountResult]) {
+				const status = $('[data-role="conta-status"]');
+				status.textContent = accountMessages[accountResult];
+				status.hidden = false;
+				registrar('conta-checkout', { resultado: accountResult });
+			}
 			gravarPedido({ id: order.id, numero: order.numero });
 			try {
 				sessionStorage.setItem(SESSION_KEY, JSON.stringify({ id: order.id, bag: bagKey() }));

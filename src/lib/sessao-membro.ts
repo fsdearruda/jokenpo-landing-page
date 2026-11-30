@@ -58,14 +58,15 @@ async function canSendLink(email: string): Promise<boolean> {
 	return uso.ultimaHora < LINKS_POR_HORA && (!uso.ultima || Date.now() - uso.ultima.getTime() >= ESPERA_ENTRE_LINKS_MS);
 }
 
-async function dispatchLoginEmail(email: string, firstName: string, meta: LoginMeta | null): Promise<boolean> {
+async function dispatchLoginEmail(email: string, firstName: string, meta: LoginMeta | null, longLink = false): Promise<boolean> {
 	if (!(await canSendLink(email))) return false;
-	const link = await criarLinkDeLogin(email, MINUTOS_DO_LINK * 60_000, meta);
+	const validityMs = longLink ? DIAS_DO_LINK_LONGO * 86_400_000 : MINUTOS_DO_LINK * 60_000;
+	const link = await criarLinkDeLogin(email, validityMs, meta);
 	try {
 		await enviarEmail({
 			para: email,
 			assunto: 'Seu link para entrar na Jokenpo',
-			texto: textoDoLink(firstName, link, `${MINUTOS_DO_LINK} minutos`),
+			texto: textoDoLink(firstName, link, longLink ? `${DIAS_DO_LINK_LONGO} dias` : `${MINUTOS_DO_LINK} minutos`),
 			de: 'Jokenpo',
 			responderPara: 'contato@jokenpo.cards',
 		});
@@ -80,7 +81,7 @@ async function dispatchLoginEmail(email: string, firstName: string, meta: LoginM
  * Sends the access link when the e-mail belongs to a subscription member or a PDV customer.
  * The caller answers the same way either way (no hint about which e-mails have an account).
  */
-export async function pedirLinkDeLogin(email: string): Promise<boolean> {
+export async function pedirLinkDeLogin(email: string, longLink = false): Promise<boolean> {
 	const db = sql();
 	const [membro] = await db<{ nome: string }[]>`
 		SELECT nome FROM membro WHERE email <> '' AND lower(email) = ${email} ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
@@ -91,12 +92,15 @@ export async function pedirLinkDeLogin(email: string): Promise<boolean> {
 		displayName = customer?.first_name ?? null;
 	}
 	if (!displayName) return false;
-	return dispatchLoginEmail(email, displayName, null);
+	return dispatchLoginEmail(email, displayName, null, longLink);
 }
 
-/** Sends a verification magic link carrying a pending LINK_EMAIL or SIGNUP payload. */
-export async function sendVerificationLink(email: string, firstName: string, meta: LoginMeta): Promise<boolean> {
-	return dispatchLoginEmail(email, firstName, meta);
+/**
+ * Sends a verification magic link carrying a pending LINK_EMAIL or SIGNUP payload. `longLink`: valid for
+ * DIAS_DO_LINK_LONGO days instead of minutes (sign-up at checkout: the buyer pays first and reads the e-mail later).
+ */
+export async function sendVerificationLink(email: string, firstName: string, meta: LoginMeta, longLink = false): Promise<boolean> {
+	return dispatchLoginEmail(email, firstName, meta, longLink);
 }
 
 /** Uses a link: returns `{ email, meta }`, or null when unknown, expired or already used. Atomic (one winner). */
@@ -131,7 +135,10 @@ export async function encerrarSessao(valor: string | null | undefined) {
 /** Cookie attributes: HttpOnly, SameSite=Lax (the link in the e-mail is a top-level navigation), Secure outside dev. */
 export const opcoesDoCookie = (expira: Date) => ({ path: '/', httpOnly: true, sameSite: 'lax' as const, secure: import.meta.env.PROD, expires: expira });
 
-/** Daily cleanup: expired links and sessions, and sessions of e-mails that no longer belong to any member (LGPD). */
+/**
+ * Daily cleanup: expired links and sessions, sessions of e-mails that no longer belong to any member, and order links to
+ * e-mails that never became an account (LGPD).
+ */
 export async function faxinaDeAcesso() {
 	const db = sql();
 	await db`DELETE FROM membro_login WHERE expira_em < now() - interval '1 day'`;
@@ -140,4 +147,10 @@ export async function faxinaDeAcesso() {
 			OR (membro_id IS NULL
 				AND NOT EXISTS (SELECT 1 FROM membro m WHERE m.email <> '' AND lower(m.email) = s.email)
 				AND NOT EXISTS (SELECT 1 FROM pdv_customer c WHERE c.email IS NOT NULL AND lower(c.email) = s.email))`;
+	// Account asked for at checkout but never activated: the order stops pointing at that e-mail once the link expired
+	await db`
+		UPDATE pdv_pedido p SET conta_email = NULL
+		WHERE p.conta_email IS NOT NULL AND p.criado_em < now() - make_interval(days => ${DIAS_DO_LINK_LONGO + 1})
+			AND NOT EXISTS (SELECT 1 FROM membro m WHERE m.email <> '' AND lower(m.email) = p.conta_email)
+			AND NOT EXISTS (SELECT 1 FROM pdv_customer c WHERE c.email IS NOT NULL AND lower(c.email) = p.conta_email)`;
 }

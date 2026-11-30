@@ -129,7 +129,7 @@ export interface PdvClient {
 	/** Produto pelo endereço da página (/loja/<slug>); `null` se não existe ou saiu da vitrine. */
 	buscarPorSlug(slug: string): Promise<ProdutoCatalogo | null>;
 	/** `origem.ipHash` (hash do IP, nunca o IP) limita pedidos em aberto por aparelho. */
-	criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string }): Promise<PedidoPublico>;
+	criarPedido(input: CriarPedidoInput, origem?: { ipHash?: string; accountRequested?: boolean }): Promise<PedidoPublico>;
 	/** `aceitaPagamentoOnline`: o Mercado Pago está configurado (o pedido diz se dá para pagar no Pix pelo site). */
 	buscarPedido(id: string, aceitaPagamentoOnline?: boolean): Promise<PedidoPublico>;
 }

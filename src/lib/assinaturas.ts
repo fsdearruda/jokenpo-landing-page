@@ -133,12 +133,13 @@ export async function membroDaSessao(sessao: Sessao): Promise<Membro | null> {
 
 export type PedidoDoMembro = { id: string; numero: number; status: string; totalCentavos: number; criadoEm: string };
 
-/** Orders placed with the e-mail of the session's subscriptions, newest first. Only for sessions proven by e-mail. */
+/** Orders of the session's account (store account or subscriptions), newest first. Only for sessions proven by e-mail. */
 export async function pedidosDaSessao(sessao: Sessao, limite = 20): Promise<PedidoDoMembro[]> {
 	if (sessao.membroId) return [];
 	const linhas = await sql()<{ id: string; numero: number; status: string; total_centavos: number; criado_em: Date }[]>`
 		SELECT p.id, p.numero, p.status, p.total_centavos, p.criado_em FROM pdv_pedido p
-		WHERE p.membro_id IN (SELECT id FROM membro WHERE email <> '' AND lower(email) = ${sessao.email})
+		WHERE p.conta_email = ${sessao.email}
+			OR p.membro_id IN (SELECT id FROM membro WHERE email <> '' AND lower(email) = ${sessao.email})
 		ORDER BY p.criado_em DESC LIMIT ${limite}`;
 	return linhas.map((l) => ({ id: l.id, numero: l.numero, status: l.status, totalCentavos: l.total_centavos, criadoEm: l.criado_em.toISOString() }));
 }
