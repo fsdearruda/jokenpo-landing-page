@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import { sql } from './db';
-import { novoPagoAte } from './membros';
+import { novoPagoAte, somarUmMes } from './membros';
 import { SITE_URL } from './site-url';
 import {
 	buscarAssinatura,
@@ -443,7 +443,7 @@ async function aprovar(tx: Tx, p: LinhaPagamento, pagamentoId: string, pagoEm: D
 
 type LinhaMembro = {
 	id: string; nivel: number; forma: 'CARTAO' | 'PIX'; status: 'PENDENTE' | 'ATIVA' | 'CANCELADA'; nome: string; cpf: string; email: string; telefone: string;
-	mp_assinatura: string | null; pago_ate: Date | null;
+	mp_assinatura: string | null; pago_ate: Date | null; nivel_pendente: number | null; troca_imediata: boolean;
 };
 
 /**
@@ -454,13 +454,24 @@ type LinhaMembro = {
 async function registrarMensalidade(tx: Tx, membroId: string, pg: { valorCentavos: number; pagamentoId: string; metodo: 'PIX' | 'CREDITO'; pagoEm: Date }) {
 	const [m] = await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${membroId} FOR UPDATE`;
 	if (m.status === 'CANCELADA') return null;
+	// Plan change (015): a payment of the pending plan's price applies it. Upgrade = the new month starts now (the store PC
+	// ends the running cycle; a month paid ahead moves after the new one); downgrade = the usual renewal.
+	const [sync] = await tx<{ planos: { nivel: number; precoCentavos: number }[] | null }[]>`SELECT planos FROM pdv_sync WHERE id = 1`;
+	const pending = m.nivel_pendente ? (sync?.planos ?? []).find((p) => p.nivel === m.nivel_pendente) : undefined;
+	const applies = !!pending && pending.precoCentavos === pg.valorCentavos;
+	const immediate = applies && m.troca_imediata;
+	const nivel = applies ? pending!.nivel : m.nivel;
+	const paidAhead = !!m.pago_ate && m.pago_ate.getTime() - pg.pagoEm.getTime() > 32 * 86_400_000;
+	const pagoAte = immediate ? somarUmMes(paidAhead ? somarUmMes(pg.pagoEm) : pg.pagoEm) : novoPagoAte(m.pago_ate, pg.pagoEm);
 	await tx`
-		UPDATE membro SET pago_ate = ${novoPagoAte(m.pago_ate, pg.pagoEm)}, status = 'ATIVA', mp_link = NULL, atualizado_em = now()
+		UPDATE membro SET pago_ate = ${pagoAte}, status = 'ATIVA', mp_link = NULL, nivel = ${nivel},
+			nivel_pendente = ${applies ? null : m.nivel_pendente}, troca_imediata = ${applies ? false : m.troca_imediata}, atualizado_em = now()
 		WHERE id = ${m.id}`;
 	const [evento] = await tx<{ id: string }[]>`
 		INSERT INTO pdv_evento (tipo, membro_id, payload)
 		VALUES ('ASSINATURA_PAGA', ${m.id}, ${tx.json({
-			nivel: m.nivel,
+			nivel,
+			...(immediate ? { imediato: true } : {}),
 			valorCentavos: pg.valorCentavos,
 			pagamentoId: pg.pagamentoId,
 			metodo: pg.metodo,
@@ -484,6 +495,9 @@ export async function processarAssinaturaMp(id: string) {
 	await db`
 		UPDATE membro SET mp_assinatura = coalesce(mp_assinatura, ${a.id}), mp_link = CASE WHEN ${a.status} = 'authorized' THEN NULL ELSE mp_link END, atualizado_em = now()
 		WHERE id = ${a.referencia.id}`;
+	// An upgrade replaced this card subscription with a new one: its cancellation is not the member's
+	const [atual] = await db<{ mp_assinatura: string | null }[]>`SELECT mp_assinatura FROM membro WHERE id = ${a.referencia.id}`;
+	if (atual && atual.mp_assinatura !== a.id) return 'SUBSTITUIDA';
 	if (a.status === 'cancelled') {
 		await registrarCancelamento(a.referencia.id, 'Cancelada no Mercado Pago');
 		return 'CANCELADA';
@@ -506,7 +520,8 @@ export async function processarCobrancaMp(id: string) {
 		// a cobrança pode chegar antes do aviso do cartão cadastrado: a referência da assinatura diz de quem é
 		const a = await buscarAssinatura(c.assinaturaId);
 		if (a.referencia?.tipo !== 'ASSINATURA') return 'IGNORADO';
-		[m] = await db<LinhaMembro[]>`UPDATE membro SET mp_assinatura = ${a.id}, atualizado_em = now() WHERE id = ${a.referencia.id} RETURNING *`;
+		// a late charge of a card subscription replaced by an upgrade still counts, without taking the id back
+		[m] = await db<LinhaMembro[]>`UPDATE membro SET mp_assinatura = coalesce(mp_assinatura, ${a.id}), atualizado_em = now() WHERE id = ${a.referencia.id} RETURNING *`;
 		if (!m) return 'IGNORADO';
 	}
 	return db.begin(async (tx) => {

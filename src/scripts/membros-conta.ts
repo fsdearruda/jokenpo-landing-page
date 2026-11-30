@@ -1,4 +1,4 @@
-/** /membros/conta in the browser: Pix renewal, subscription cancellation, and table/boardgame reservations. */
+/** /membros/conta in the browser: Pix renewal, plan change, subscription cancellation, and table/boardgame reservations. */
 import { initBotId } from 'botid/client/core';
 
 type Pix = { status: string; valorCentavos: number; qrCode: string | null; qrCodeBase64: string | null; expiraEm: string | null };
@@ -235,6 +235,32 @@ if (root) {
 				if (listStatus) listStatus.textContent = 'Sem conexão com a internet. Verifique sua rede.';
 				btn.disabled = false;
 				btn.textContent = 'Cancelar reserva';
+			}
+		});
+	});
+
+	// Plan change: a smaller plan from the next renewal, or undo a pending change (bigger plans go to the checkout)
+	const changeStatus = $('[data-role="troca-status"]');
+	root.querySelectorAll<HTMLButtonElement>('[data-role="trocar"]').forEach((btn) => {
+		btn.addEventListener('click', async () => {
+			const label = btn.textContent ?? '';
+			btn.disabled = true;
+			btn.textContent = 'Salvando…';
+			try {
+				const response = checkSession(await post('/api/membros/trocar', { nivel: Number(btn.dataset.nivel) }));
+				const data = await readJson<{ erro?: { mensagem?: string } }>(response);
+				if (!response.ok) {
+					if (changeStatus) changeStatus.textContent = data?.erro?.mensagem ?? 'Não foi possível salvar a mudança. Tente novamente.';
+					btn.disabled = false;
+					btn.textContent = label;
+					return;
+				}
+				if (changeStatus) changeStatus.textContent = 'Mudança salva.';
+				window.setTimeout(() => location.reload(), 600);
+			} catch {
+				if (changeStatus) changeStatus.textContent = 'Sem conexão com a internet. Verifique sua rede.';
+				btn.disabled = false;
+				btn.textContent = label;
 			}
 		});
 	});

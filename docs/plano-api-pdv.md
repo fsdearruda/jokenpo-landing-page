@@ -160,7 +160,15 @@ conferidos em `/api/membros/validar` sem gravar nada) e "Pagamento" com o Paymen
 - Cartão: o site cria a assinatura sem plano já autorizada com o token do Brick (`/preapproval` com `card_token_id`,
   `authorized`); cartão recusado não grava nada. Cada cobrança aprovada (`subscription_authorized_payment`, conferida em
   `/v1/payments`) vira `ASSINATURA_PAGA`.
-- Pix mensal: o primeiro Pix aparece no próprio checkout, que espera o pagamento; os seguintes, em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
+- Pix mensal: o primeiro Pix aparece no próprio checkout, que espera o pagamento; os seguintes, em `/membros/conta`,
+  que deixa pagar o mês seguinte a qualquer momento (no máximo um mês adiantado).
+- Trocar de plano (`/membros/conta`, `POST /api/membros/trocar`, migração 015 `nivel_pendente`/`troca_imediata`):
+  plano menor vale na próxima renovação (cartão: o valor mensal muda no Mercado Pago na hora; Pix: o próximo Pix sai com
+  o preço novo). Plano maior é pago na hora com a mesma forma da assinatura, pelo checkout
+  (`/membros/assinar?plano=N&troca=1`): cartão = assinatura nova autorizada com o token (a antiga é cancelada e o aviso
+  dela é ignorado), Pix = Pix do plano novo. A troca vale quando chega um pagamento com o preço do plano novo; na troca
+  para cima o `ASSINATURA_PAGA` vai com `imediato: true` e o PDV começa o ciclo novo na hora (contrato 5; com o PC em
+  versão menor, a troca para cima fica só no balcão). Assinatura cancelada mostra "Assinar de novo". O Mercado Pago não tem Pix Automático na API pública
   (conferido em 28/11/2026), então 5 dias antes de vencer a faxina manda e-mail com o link do Pix seguinte.
 - Conta do membro: login só por e-mail. `/membros/entrar` pede o e-mail e manda um link de uso único (15 min; só o hash
   fica no banco). O link abre uma página com o botão "Entrar" (scanners de e-mail não gastam o link) e então abre a sessão

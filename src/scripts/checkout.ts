@@ -43,6 +43,8 @@ if (found) {
 	const isPlan = root.dataset.kind === 'plan';
 	const planLevel = Number(root.dataset.planLevel);
 	const planPrice = Number(root.dataset.planPrice);
+	/** Plan upgrade of a signed-in member: the subscription's payment method, and no contact step. */
+	const upgradeMethod = root.dataset.upgrade as 'CARTAO' | 'PIX' | undefined;
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 	let storageOk = true;
 	try {
@@ -340,7 +342,11 @@ if (found) {
 				customization: {
 					paymentMethods: order
 						? { creditCard: 'all', debitCard: 'all', bankTransfer: 'all', maxInstallments: 12 }
-						: { creditCard: 'all', bankTransfer: 'all', maxInstallments: 1 },
+						: upgradeMethod === 'CARTAO'
+							? { creditCard: 'all', maxInstallments: 1 }
+							: upgradeMethod === 'PIX'
+								? { bankTransfer: 'all' }
+								: { creditCard: 'all', bankTransfer: 'all', maxInstallments: 1 },
 				},
 				callbacks: {
 					onReady: () => {},
@@ -414,23 +420,23 @@ if (found) {
 	/* Plan, step 2: paying creates the subscription. Card: authorized with the Brick's token, then the account page.
 	   Pix: the first month's code shows here and this page waits for it. */
 	async function payPlan({ selectedPaymentMethod, formData }: BrickSubmit) {
-		if (!planDetails) return;
+		if (!planDetails && !upgradeMethod) return;
 		payError.hidden = true;
 		const pix = selectedPaymentMethod === 'bank_transfer';
-		registrar('pagamento-iniciar', { metodo: selectedPaymentMethod, assinatura: true });
+		registrar('pagamento-iniciar', { metodo: selectedPaymentMethod, assinatura: true, troca: !!upgradeMethod });
+		const payment = { forma: pix ? 'PIX' : 'CARTAO', ...(pix ? {} : { cartao: { token: formData.token } }) };
 		try {
-			const response = await fetch('/api/membros', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json', accept: 'application/json' },
-				body: JSON.stringify({
-					nivel: planLevel,
-					...planDetails,
-					aceite: true,
-					forma: pix ? 'PIX' : 'CARTAO',
-					checkout: true,
-					...(pix ? {} : { cartao: { token: formData.token } }),
-				}),
-			});
+			const response = upgradeMethod
+				? await fetch('/api/membros/trocar', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ nivel: planLevel, ...payment }),
+					})
+				: await fetch('/api/membros', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ nivel: planLevel, ...planDetails, aceite: true, checkout: true, ...payment }),
+					});
 			const body = (await response.json().catch(() => null)) as { redirecionar?: string; pix?: Payment; jaMembro?: boolean } | null;
 			if (!response.ok || !body) {
 				const erro = erroDa(body);
@@ -443,7 +449,7 @@ if (found) {
 				showPayError('Este CPF já tem uma assinatura ativa. Se o e-mail for o cadastrado, enviamos um link de acesso.');
 				return;
 			}
-			registrar('assinatura-checkout', { nivel: planLevel, forma: pix ? 'PIX' : 'CARTAO' });
+			registrar(upgradeMethod ? 'assinatura-troca' : 'assinatura-checkout', { nivel: planLevel, forma: pix ? 'PIX' : 'CARTAO' });
 			if (pix && body.pix?.qrCode) {
 				planPix = true;
 				brick?.unmount();
@@ -503,7 +509,8 @@ if (found) {
 			const response = await fetch('/api/membros/estado', { method: 'POST', headers: { accept: 'application/json' } });
 			if (response.ok) {
 				const body = (await response.json()) as { membro: { status: string }; pix: Payment | null };
-				if (body.membro.status === 'ATIVA' || body.pix?.status === 'APROVADO') return location.assign('/membros/conta');
+				// an upgrading member is already active: only the new plan's Pix tells it was paid
+				if ((!upgradeMethod && body.membro.status === 'ATIVA') || body.pix?.status === 'APROVADO') return location.assign('/membros/conta');
 				if (body.pix?.status === 'EXPIRADO') {
 					// the subscription stays pending: the account page generates a new code
 					return location.assign('/membros/conta');
@@ -581,6 +588,11 @@ if (found) {
 
 	if (isPlan) {
 		$('[data-role="conteudo"]').hidden = false;
+		if (upgradeMethod) {
+			// the member is known: straight to the payment
+			planReady = true;
+			void startPayment();
+		}
 	} else if (bag.length === 0) {
 		$('[data-role="vazio"]').hidden = false;
 		$('[data-role="conteudo"]').hidden = true;

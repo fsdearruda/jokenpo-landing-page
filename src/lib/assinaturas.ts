@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from './db';
 import { enviarEmail } from './email';
 import { membroPrincipal, podePagarPix, precisaLembrete, type DadosAssinatura } from './membros';
-import { buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, ErroMercadoPago, mercadoPagoConfigurado } from './mp/cliente';
+import { alterarValorAssinaturaMp, buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, ErroMercadoPago, mercadoPagoConfigurado } from './mp/cliente';
 import { cancelarPixAntigos, novoPix, registrarCancelamento, type PixPublico } from './pagamentos';
 import type { PlanoFoto } from './pdv/sync';
 import { PdvError } from './pdv/types';
@@ -32,6 +32,8 @@ export type Membro = {
 	mpLink: string | null;
 	/** What the store PC last reported as left this cycle; null = not reported (or no running cycle). */
 	saldo: SaldoMembro | null;
+	/** Plan change in progress: upgrade waiting for its payment (`imediata`) or downgrade at the next renewal. */
+	troca: { nivel: number; imediata: boolean } | null;
 };
 export type SaldoMembro = {
 	cicloInicio: string; cicloFim: string; inscricoesTotal: number; inscricoesRestantes: number;
@@ -40,14 +42,19 @@ export type SaldoMembro = {
 type LinhaMembro = {
 	id: string; nivel: number; forma: Membro['forma']; status: Membro['status']; nome: string; cpf: string; email: string; telefone: string;
 	mp_assinatura: string | null; mp_link: string | null; pago_ate: Date | null; lembrete_em: Date | null; criado_em: Date;
-	saldo: Omit<SaldoMembro, 'atualizadoEm'> | null; saldo_em: Date | null;
+	saldo: Omit<SaldoMembro, 'atualizadoEm'> | null; saldo_em: Date | null; nivel_pendente: number | null; troca_imediata: boolean;
 };
 const paraMembro = (m: LinhaMembro): Membro => ({
 	id: m.id, nivel: m.nivel, forma: m.forma, status: m.status, nome: m.nome, email: m.email,
 	pagoAte: m.pago_ate?.toISOString() ?? null, mpLink: m.status === 'PENDENTE' ? m.mp_link : null,
 	// a balance of a cycle that has already ended is not shown
 	saldo: m.saldo && m.saldo_em && new Date(m.saldo.cicloFim) > new Date() ? { ...m.saldo, atualizadoEm: m.saldo_em.toISOString() } : null,
+	troca: m.nivel_pendente ? { nivel: m.nivel_pendente, imediata: m.troca_imediata } : null,
 });
+
+/** Plan the next monthly charge is for: a scheduled downgrade, otherwise the current plan. */
+const nivelDaRenovacao = (m: { nivel: number; nivel_pendente: number | null; troca_imediata: boolean }) =>
+	m.nivel_pendente && !m.troca_imediata ? m.nivel_pendente : m.nivel;
 
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
 const data = (d: Date) => d.toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
@@ -195,7 +202,8 @@ export async function pedidosDaSessao(sessao: Sessao, limite = 20): Promise<Pedi
 export async function pixDaMensalidade(m: Membro): Promise<PixPublico> {
 	const id = m.id;
 	const { planos, assinaturaOnline } = await planosDoSite();
-	const plano = planos.find((p) => p.nivel === m.nivel);
+	const [atual] = await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
+	const plano = planos.find((p) => p.nivel === nivelDaRenovacao(atual));
 	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'O pagamento pelo site está pausado. Pague no balcão da loja.', 503);
 	if (m.forma !== 'PIX') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura é paga no cartão, com cobrança automática todo mês.', 409);
 	// Check before (fast message) and again with the member row locked, once the Pix exists (it may have been cancelled
@@ -203,7 +211,7 @@ export async function pixDaMensalidade(m: Membro): Promise<PixPublico> {
 	const conferir = (linha: { status: string; pago_ate: Date | null }) => {
 		if (linha.status === 'CANCELADA') throw new PdvError('STATUS_INVALIDO', 'Esta assinatura foi cancelada. Para voltar, escolha um plano novamente.', 409);
 		if (!podePagarPix(linha.pago_ate)) {
-			throw new PdvError('STATUS_INVALIDO', `Seu mês está pago até ${data(linha.pago_ate!)}. O Pix do mês seguinte libera 5 dias antes.`, 409);
+			throw new PdvError('STATUS_INVALIDO', `Seu próximo mês já está pago, até ${data(linha.pago_ate!)}.`, 409);
 		}
 	};
 	const [linha] = await sql()<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
@@ -217,6 +225,93 @@ export async function pixDaMensalidade(m: Membro): Promise<PixPublico> {
 			conferir: async (tx) => conferir((await tx<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`)[0]),
 		},
 	);
+}
+
+/** The store PC starts an upgrade's cycle at the payment from contract 5 on (`imediato` in ASSINATURA_PAGA). */
+export const CONTRATO_TROCA_IMEDIATA = 5;
+
+export type ResultadoTroca = { ok: true } | { redirecionar: string } | { pix: PixPublico };
+
+/**
+ * Plan change from the account page. Same plan as now = undo a pending change. Smaller plan = from the next renewal
+ * (the card's monthly amount changes in Mercado Pago now; the next Pix uses the new price). Bigger plan = paid now with
+ * the member's own method and starting now: card = a new card subscription authorized with the Payment Brick's token
+ * (the old one is cancelled); Pix = the new plan's Pix. The change applies when that payment is approved (see
+ * `registrarMensalidade` in pagamentos.ts).
+ */
+export async function trocarPlano(m: Membro, nivel: number, pagamento?: { forma: 'CARTAO' | 'PIX'; cardToken?: string }): Promise<ResultadoTroca> {
+	const db = sql();
+	const [linha] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${m.id}`;
+	if (!linha || linha.status !== 'ATIVA') throw new PdvError('STATUS_INVALIDO', 'Sua assinatura não está ativa. Para voltar, assine de novo.', 409);
+	const { planos, assinaturaOnline } = await planosDoSite();
+	const alvo = planos.find((p) => p.nivel === nivel);
+	const atual = planos.find((p) => p.nivel === linha.nivel);
+	if (!assinaturaOnline || !atual) throw new PdvError('STATUS_INVALIDO', 'A troca pelo site está pausada. Troque no balcão da loja.', 503);
+	if (!alvo) throw new PdvError('DADOS_INVALIDOS', 'Escolha um plano para continuar.', 400);
+
+	if (alvo.nivel === linha.nivel) {
+		if (!linha.nivel_pendente) return { ok: true };
+		if (linha.troca_imediata && linha.forma === 'CARTAO') {
+			throw new PdvError('STATUS_INVALIDO', 'A troca já está sendo cobrada no cartão.', 409);
+		}
+		if (linha.troca_imediata) await cancelarPixAntigos({ membroId: linha.id });
+		else if (linha.forma === 'CARTAO' && linha.mp_assinatura) await alterarValorAssinaturaMp(linha.mp_assinatura, atual.precoCentavos);
+		await db`UPDATE membro SET nivel_pendente = NULL, troca_imediata = false, atualizado_em = now() WHERE id = ${linha.id}`;
+		return { ok: true };
+	}
+
+	if (alvo.precoCentavos < atual.precoCentavos) {
+		if (linha.forma === 'CARTAO' && linha.mp_assinatura) await alterarValorAssinaturaMp(linha.mp_assinatura, alvo.precoCentavos);
+		await db`UPDATE membro SET nivel_pendente = ${alvo.nivel}, troca_imediata = false, atualizado_em = now() WHERE id = ${linha.id}`;
+		return { ok: true };
+	}
+
+	const [sync] = await db<{ versao_pdv: number | null }[]>`SELECT versao_pdv FROM pdv_sync WHERE id = 1`;
+	if ((sync?.versao_pdv ?? 0) < CONTRATO_TROCA_IMEDIATA) {
+		throw new PdvError('STATUS_INVALIDO', 'Não dá para mudar online agora. Faça a troca no balcão da loja.', 409);
+	}
+	if (!pagamento || pagamento.forma !== linha.forma) throw new PdvError('DADOS_INVALIDOS', 'Escolha a forma de pagamento da sua assinatura.', 400);
+	if (linha.forma === 'CARTAO') {
+		if (!pagamento.cardToken) throw new PdvError('DADOS_INVALIDOS', 'Dados do cartão incompletos. Tente novamente.', 400);
+		let novo: string;
+		try {
+			const a = await criarAssinaturaCartao({
+				ref: { tipo: 'ASSINATURA', id: linha.id },
+				valorCentavos: alvo.precoCentavos,
+				email: linha.email,
+				motivo: `Jokenpo · ${alvo.nome}`,
+				voltarPara: `${SITE_URL}/membros/conta`,
+				cardToken: pagamento.cardToken,
+			});
+			if (a.status !== 'authorized') {
+				await cancelarAssinaturaMp(a.id).catch(() => {});
+				throw new PdvError('PAGAMENTO_RECUSADO', 'Cartão recusado. Confira os dados ou use outro cartão.', 402);
+			}
+			novo = a.id;
+		} catch (error) {
+			if (error instanceof ErroMercadoPago && error.status >= 400 && error.status < 500) {
+				throw new PdvError('PAGAMENTO_RECUSADO', 'Cartão recusado. Confira os dados ou use outro cartão.', 402);
+			}
+			throw error;
+		}
+		const antigo = linha.mp_assinatura;
+		await db`
+			UPDATE membro SET nivel_pendente = ${alvo.nivel}, troca_imediata = true, mp_assinatura = ${novo}, atualizado_em = now()
+			WHERE id = ${linha.id}`;
+		// the old card subscription stops; its "cancelled" notice is ignored (no longer the member's, see pagamentos.ts)
+		if (antigo) await cancelarAssinaturaMp(antigo).catch((error) => console.error('[assinaturas] assinatura antiga não cancelou', antigo, error instanceof Error ? error.message : error));
+		return { redirecionar: `${SITE_URL}/membros/conta` };
+	}
+	// Pix: an open renewal Pix (old price) gives way to the new plan's
+	if (await cancelarPixAntigos({ membroId: linha.id })) {
+		throw new PdvError('STATUS_INVALIDO', 'Um Pix seu acabou de ser pago. Recarregue a página.', 409);
+	}
+	await db`UPDATE membro SET nivel_pendente = ${alvo.nivel}, troca_imediata = true, atualizado_em = now() WHERE id = ${linha.id}`;
+	const pix = await novoPix(
+		{ membroId: linha.id },
+		{ valorCentavos: alvo.precoCentavos, email: linha.email, descricao: `Jokenpo · ${alvo.nome} (troca de plano)`, conferir: async () => {} },
+	);
+	return { pix };
 }
 
 /** Cancelamento pelo próprio membro (tão fácil quanto assinar). Cartão: cancela no Mercado Pago primeiro. */
@@ -282,7 +377,7 @@ export async function faxinaDasAssinaturas(agora = new Date()) {
 	const { planos } = await planosDoSite();
 	for (const m of candidatos) {
 		if (!precisaLembrete({ pagoAte: m.pago_ate, lembreteEm: m.lembrete_em }, agora)) continue;
-		const plano = planos.find((p) => p.nivel === m.nivel);
+		const plano = planos.find((p) => p.nivel === nivelDaRenovacao(m));
 		const venceu = m.pago_ate! < agora;
 		try {
 			await avisar(m.email, venceu ? 'Sua assinatura venceu | Jokenpo' : 'Seu Pix de renovação | Jokenpo', [

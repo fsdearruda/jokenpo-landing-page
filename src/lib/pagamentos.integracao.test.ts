@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from './db';
-import { assinar, cancelarAssinatura, verificarCadastro, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
+import { assinar, cancelarAssinatura, trocarPlano, verificarCadastro, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
 import { carteiraDoPedido, conciliarPixVencidos, estornarPendentes, lerDadosPagamento, pagarPedido, processarCobrancaMp } from './pagamentos';
 import { abrirSessao, consumirLink, encerrarSessao, pedirLinkDeLogin, sessaoDoCookie } from './sessao-membro';
 import { cloudPdv, confirmarEventos, estadoDaSincronizacao, listarEventos, receberEstoque } from './pdv/cloud';
@@ -22,8 +22,12 @@ const orders = new Map<string, Order>();
 const emails: { to: string[]; subject: string; text: string }[] = [];
 const chamadas: string[] = [];
 let assinaturaMp: Record<string, unknown> = {};
+/** Card subscriptions created before the latest one (`assinaturaMp`), by id: PRE1, PRE2… */
+const preapprovalsAntigas = new Map<string, Record<string, unknown>>();
+let nPre = 0;
 let cobrancaMp: Record<string, unknown> = {};
 const preapprovalBodies: Record<string, unknown>[] = [];
+const preapprovalPuts: Record<string, unknown>[] = [];
 let pagamentoMp: Record<string, unknown> = {};
 let nOrder = 0;
 const preferencias: Record<string, unknown>[] = [];
@@ -79,17 +83,26 @@ const fetchFalso = vi.fn(async (entrada: string | URL | Request, init?: RequestI
 	if (metodo === 'POST' && url.pathname === '/preapproval') {
 		preapprovalBodies.push(corpo);
 		// card token from the checkout page: tok-ok is authorized right away, anything else is refused (4xx)
-		if (corpo.card_token_id) {
-			if (corpo.card_token_id !== 'tok-ok') return resposta({ message: 'Card token rejected', status: 400 }, 400);
-			assinaturaMp = { id: 'PRE1', status: 'authorized', external_reference: corpo.external_reference };
-			return resposta(assinaturaMp, 201);
-		}
-		assinaturaMp = { id: 'PRE1', status: 'pending', external_reference: corpo.external_reference, init_point: 'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=PRE1' };
+		if (corpo.card_token_id && corpo.card_token_id !== 'tok-ok') return resposta({ message: 'Card token rejected', status: 400 }, 400);
+		if (assinaturaMp.id) preapprovalsAntigas.set(String(assinaturaMp.id), assinaturaMp);
+		const id = `PRE${++nPre}`;
+		assinaturaMp = corpo.card_token_id
+			? { id, status: 'authorized', external_reference: corpo.external_reference, auto_recurring: corpo.auto_recurring }
+			: { id, status: 'pending', external_reference: corpo.external_reference, auto_recurring: corpo.auto_recurring, init_point: `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=${id}` };
 		return resposta(assinaturaMp, 201);
 	}
-	if (url.pathname === '/preapproval/PRE1') {
-		if (metodo === 'PUT') assinaturaMp = { ...assinaturaMp, status: corpo.status };
-		return resposta(assinaturaMp);
+	const pre = /^\/preapproval\/(PRE\d+)$/.exec(url.pathname);
+	if (pre) {
+		const atual = pre[1] === assinaturaMp.id;
+		let a = atual ? assinaturaMp : preapprovalsAntigas.get(pre[1]);
+		if (!a) return resposta({ message: 'not found' }, 404);
+		if (metodo === 'PUT') {
+			preapprovalPuts.push({ id: pre[1], ...corpo });
+			a = { ...a, ...(corpo.status ? { status: corpo.status } : {}), ...(corpo.auto_recurring ? { auto_recurring: { ...(a.auto_recurring as object), ...corpo.auto_recurring } } : {}) };
+			if (atual) assinaturaMp = a;
+			else preapprovalsAntigas.set(pre[1], a);
+		}
+		return resposta(a);
 	}
 	if (metodo === 'POST' && url.pathname === '/checkout/preferences') {
 		preferencias.push(corpo);
@@ -128,6 +141,10 @@ beforeEach(async () => {
 	emails.length = 0;
 	chamadas.length = 0;
 	preapprovalBodies.length = 0;
+	preapprovalPuts.length = 0;
+	preapprovalsAntigas.clear();
+	assinaturaMp = {};
+	nPre = 0;
 	delete process.env.MP_WEBHOOK_SECRET;
 	await receberEstoque(envio(), 3);
 });
@@ -363,7 +380,13 @@ describe('assinatura pelo site', () => {
 		expect(ev).toMatchObject({ assinaturaId: id, payload: { nivel: 2, forma: 'PIX', metodo: 'PIX', valorCentavos: 12000, cliente: { cpf: '52998224725' } } });
 		expect(ev).not.toHaveProperty('pedidoId');
 
-		await expect(pix(id)).rejects.toThrow(/libera 5 dias antes/);
+		// the next month can be paid right away (early), but not a second one ahead
+		const antecipado = await pix(id);
+		expect(antecipado).toMatchObject({ valorCentavos: 12000, qrCode: 'pix-ORD2' });
+		pagarOrder('ORD2');
+		await avisoOrder('ORD2');
+		expect(new Date((await ver(id)).pagoAte!).getTime() - Date.now()).toBeGreaterThan(55 * 86_400_000);
+		await expect(pix(id)).rejects.toThrow(/próximo mês já está pago/);
 		expect((await cancelarAssinatura(await ver(id))).status).toBe('CANCELADA');
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_CANCELADA' && e.assinaturaId === id)).toBe(true);
 	});
@@ -454,6 +477,100 @@ describe('assinatura pelo site', () => {
 		expect(emails).toHaveLength(1); // access link to the registered e-mail
 		expect(await verificarCadastro({ ...dados, email: 'outro@exemplo.com' })).toEqual({ jaMembro: true });
 		expect(emails).toHaveLength(1);
+	});
+
+	describe('plan change', () => {
+		/** Active Pix member on plan `nivel` (first month paid). */
+		const activePix = async (nivel: number) => {
+			await assinar({ ...dados, nivel });
+			const id = await idDoMembro();
+			await pix(id);
+			pagarOrder(`ORD${nOrder}`);
+			await avisoOrder(`ORD${nOrder}`);
+			return id;
+		};
+		/** Active card member on plan `nivel` (first charge approved). */
+		const activeCard = async (nivel: number) => {
+			await assinar({ ...dados, forma: 'CARTAO', nivel }, { cardToken: 'tok-ok' });
+			const id = await idDoMembro();
+			await charge(String(assinaturaMp.id), 6000 * nivel, 500);
+			return id;
+		};
+		const charge = async (preapproval: string, cents: number, n: number) => {
+			cobrancaMp = { id: n, preapproval_id: preapproval, transaction_amount: cents / 100, payment: { id: 10_000 + n, status: 'approved' } };
+			pagamentoMp = { id: 10_000 + n, status: 'approved', transaction_amount: cents / 100, date_approved: new Date().toISOString() };
+			return processarCobrancaMp(String(n));
+		};
+		const paidEvents = async () => (await listarEventos(0, 50, 3)).filter((e) => e.tipo === 'ASSINATURA_PAGA');
+
+		it('downgrade by Pix: nothing charged now, the next Pix uses the new price and applies the plan', async () => {
+			const id = await activePix(2);
+			expect(await trocarPlano(await ver(id), 1)).toEqual({ ok: true });
+			expect((await ver(id)).troca).toEqual({ nivel: 1, imediata: false });
+			expect((await ver(id)).nivel).toBe(2);
+
+			const next = await pix(id);
+			expect(next.valorCentavos).toBe(6000);
+			pagarOrder(`ORD${nOrder}`);
+			await avisoOrder(`ORD${nOrder}`);
+			expect(await ver(id)).toMatchObject({ nivel: 1, troca: null });
+			const last = (await paidEvents()).at(-1)!;
+			expect(last.payload).toMatchObject({ nivel: 1, valorCentavos: 6000 });
+			expect(last.payload).not.toHaveProperty('imediato');
+		});
+
+		it('downgrade by card changes the monthly amount in Mercado Pago; undo puts it back', async () => {
+			const id = await activeCard(3);
+			await trocarPlano(await ver(id), 1);
+			expect(preapprovalPuts.at(-1)).toMatchObject({ id: 'PRE1', auto_recurring: { transaction_amount: 60 } });
+			await trocarPlano(await ver(id), 3);
+			expect(preapprovalPuts.at(-1)).toMatchObject({ id: 'PRE1', auto_recurring: { transaction_amount: 180 } });
+			expect((await ver(id)).troca).toBeNull();
+		});
+
+		it('upgrade by Pix: needs the store PC on contract 5, then starts now when paid', async () => {
+			const id = await activePix(1);
+			await expect(trocarPlano(await ver(id), 3, { forma: 'PIX' })).rejects.toMatchObject({ code: 'STATUS_INVALIDO' });
+			await sql()`UPDATE pdv_sync SET versao_pdv = 5`;
+			const r = await trocarPlano(await ver(id), 3, { forma: 'PIX' });
+			expect(r).toMatchObject({ pix: { valorCentavos: 18000 } });
+			expect((await ver(id)).troca).toEqual({ nivel: 3, imediata: true });
+
+			pagarOrder(`ORD${nOrder}`);
+			await avisoOrder(`ORD${nOrder}`);
+			const m = await ver(id);
+			expect(m).toMatchObject({ nivel: 3, troca: null });
+			// a new month from now, not appended after the month already running
+			expect(new Date(m.pagoAte!).getTime() - Date.now()).toBeLessThan(32 * 86_400_000);
+			expect((await paidEvents()).at(-1)!.payload).toMatchObject({ nivel: 3, valorCentavos: 18000, imediato: true });
+		});
+
+		it('upgrade by card: a new card subscription; the old one is cancelled without cancelling the member', async () => {
+			const id = await activeCard(1);
+			await sql()`UPDATE pdv_sync SET versao_pdv = 5`;
+			expect(await trocarPlano(await ver(id), 2, { forma: 'CARTAO', cardToken: 'tok-ok' })).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta') });
+			expect((await sql()`SELECT mp_assinatura FROM membro WHERE id = ${id}`)[0].mp_assinatura).toBe('PRE2');
+			expect(preapprovalPuts).toContainEqual({ id: 'PRE1', status: 'cancelled' });
+
+			const notice = await webhook({
+				request: new Request('http://localhost/api/mercadopago/webhook', { method: 'POST', body: JSON.stringify({ type: 'subscription_preapproval', data: { id: 'PRE1' } }) }),
+				url: new URL('http://localhost/api/mercadopago/webhook'),
+			} as never);
+			expect(await notice.json()).toMatchObject({ resultado: 'SUBSTITUIDA' });
+			expect((await ver(id)).status).toBe('ATIVA');
+
+			expect(await charge('PRE2', 12000, 501)).toBe('APROVADO');
+			expect(await ver(id)).toMatchObject({ nivel: 2, troca: null });
+			expect((await paidEvents()).at(-1)!.payload).toMatchObject({ nivel: 2, imediato: true, mpAssinatura: 'PRE2' });
+		});
+
+		it('upgrade by card refused: nothing changes', async () => {
+			const id = await activeCard(1);
+			await sql()`UPDATE pdv_sync SET versao_pdv = 5`;
+			await expect(trocarPlano(await ver(id), 3, { forma: 'CARTAO', cardToken: 'tok-recusa' })).rejects.toMatchObject({ code: 'PAGAMENTO_RECUSADO' });
+			expect(await ver(id)).toMatchObject({ nivel: 1, troca: null });
+			expect((await sql()`SELECT mp_assinatura FROM membro WHERE id = ${id}`)[0].mp_assinatura).toBe('PRE1');
+		});
 	});
 
 	it('cartão recorrente: checkout do Mercado Pago, cobrança mensal uma vez só e cancelamento lá', async () => {

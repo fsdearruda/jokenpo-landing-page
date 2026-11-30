@@ -199,6 +199,11 @@ export async function buscarAssinatura(id: string): Promise<AssinaturaMp> {
 	return exigir(lerAssinatura(await chamar('GET', `/preapproval/${encodeURIComponent(id)}`)), 'buscar assinatura');
 }
 
+/** New monthly amount of a card subscription (plan downgrade): the next charges use it. */
+export async function alterarValorAssinaturaMp(id: string, valorCentavos: number) {
+	await chamar('PUT', `/preapproval/${encodeURIComponent(id)}`, { auto_recurring: { transaction_amount: valorCentavos / 100, currency_id: 'BRL' } });
+}
+
 export async function cancelarAssinaturaMp(id: string) {
 	await chamar('PUT', `/preapproval/${encodeURIComponent(id)}`, { status: 'cancelled' });
 }

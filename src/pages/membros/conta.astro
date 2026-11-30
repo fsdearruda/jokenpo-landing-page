@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { membroDaSessao, pedidosDaSessao, planosDoSite, type Membro, type PedidoDoMembro } from '../../lib/assinaturas';
+import { CONTRATO_TROCA_IMEDIATA, membroDaSessao, pedidosDaSessao, planosDoSite, type Membro, type PedidoDoMembro } from '../../lib/assinaturas';
+import { sql } from '../../lib/db';
 import { customerFromSession, type CustomerSessionInfo } from '../../lib/customer-account';
 import { podePagarPix } from '../../lib/membros';
 import {
@@ -21,6 +22,8 @@ let sessao = null;
 let membro: Membro | null = null;
 let customer: CustomerSessionInfo | null = null;
 let plano: PlanoFoto | undefined;
+let planos: PlanoFoto[] = [];
+let upgradeOnline = false;
 let pedidos: PedidoDoMembro[] = [];
 let reservations: CustomerReservation[] = [];
 let reservationOpts: { tables: TableOption[]; boardgames: BoardgameOption[]; reservationsEnabled: boolean } = {
@@ -40,7 +43,10 @@ try {
 			pedidosDaSessao(sessao),
 		]);
 		if (membro) {
-			plano = (await planosDoSite()).planos.find((p) => p.nivel === membro!.nivel);
+			planos = (await planosDoSite()).planos;
+			plano = planos.find((p) => p.nivel === membro!.nivel);
+			const [sync] = await sql()<{ versao_pdv: number | null }[]>`SELECT versao_pdv FROM pdv_sync WHERE id = 1`;
+			upgradeOnline = (sync?.versao_pdv ?? 0) >= CONTRATO_TROCA_IMEDIATA;
 		}
 	}
 } catch {
@@ -96,6 +102,9 @@ const statusDoPedido = (status: string) =>
 				? 'Aguardando pagamento'
 				: 'Cancelado';
 const saldo = membro?.saldo ?? null;
+// Plan change: other plans, bigger ones paid now, smaller ones from the next renewal
+const pendingPlan = membro?.troca ? planos.find((p) => p.nivel === membro!.troca!.nivel) : undefined;
+const otherPlans = membro?.status === 'ATIVA' && plano && !membro.troca ? planos.filter((p) => p.nivel !== membro!.nivel) : [];
 const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0);
 ---
 
@@ -143,9 +152,26 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 
 								{membro.mpLink && <a class="button button-yellow" href={membro.mpLink}>Concluir cartão</a>}
 
+								{pendingPlan && (
+									<p class="troca-aviso" data-role="troca-aviso">
+										<span>
+											{membro.troca!.imediata
+												? `Mudança para ${pendingPlan.nome} aguardando pagamento.`
+												: `Mudança para ${pendingPlan.nome} agendada para ${membro.pagoAte ? data(membro.pagoAte) : 'a próxima renovação'}.`}
+										</span>
+										{!(membro.troca!.imediata && membro.forma === 'CARTAO') && (
+											<button type="button" class="link-botao" data-role="trocar" data-nivel={membro.nivel}>Cancelar mudança</button>
+										)}
+									</p>
+								)}
+
+								{membro.status === 'CANCELADA' && (
+									<a class="button button-yellow" href={`/membros/assinar?plano=${membro.nivel}`}>Assinar de novo</a>
+								)}
+
 								{pixLiberado && (
 									<div class="pix-bloco">
-										<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : 'Renovar próximo mês'}</h3>
+										<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : emDia ? 'Antecipar próximo mês' : 'Renovar próximo mês'}</h3>
 										<button type="button" class="button button-yellow form-submit" data-role="gerar">
 											Gerar Pix{plano ? ` (${brl(plano.precoCentavos)})` : ''}
 										</button>
@@ -162,8 +188,38 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 									</div>
 								)}
 								{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
-									<p class="form-help">O próximo Pix fica disponível 5 dias antes do vencimento.</p>
+									<p class="form-help">Seu próximo mês já está pago.</p>
 								)}
+
+								{otherPlans.length > 0 && (
+									<div class="troca" aria-labelledby="troca-titulo">
+										<h3 id="troca-titulo">Mudar de plano</h3>
+										<ul class="troca-planos" role="list">
+											{otherPlans.map((p) => {
+												const bigger = p.precoCentavos > plano!.precoCentavos;
+												return (
+													<li>
+														<span><b>{p.nome}</b> · {brl(p.precoCentavos)}/mês</span>
+														{bigger ? (
+															upgradeOnline ? (
+																<a class="button button-yellow" href={`/membros/assinar?plano=${p.nivel}&troca=1`}>Mudar agora</a>
+															) : (
+																<small>Não dá para mudar online agora. Faça a troca no balcão da loja.</small>
+															)
+														) : (
+															<button type="button" class="button" data-role="trocar" data-nivel={p.nivel}>Agendar mudança</button>
+														)}
+													</li>
+												);
+											})}
+										</ul>
+										<p class="form-help">
+											{otherPlans.some((p) => p.precoCentavos > plano!.precoCentavos) && upgradeOnline && <>Plano maior: começa na hora. Você paga o novo plano hoje. </>}
+											{otherPlans.some((p) => p.precoCentavos < plano!.precoCentavos) && <>Plano menor: o novo plano começa na próxima renovação, sem cobrança agora.</>}
+										</p>
+									</div>
+								)}
+								<p class="form-help" data-role="troca-status" role="status" aria-live="polite"></p>
 							</section>
 
 							{membro.status !== 'PENDENTE' && (
@@ -393,6 +449,52 @@ const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.m
 
 	.linhas,
 	.saldos,
+	.troca {
+		display: grid;
+		gap: 0.75rem;
+		padding-block-start: 1rem;
+		border-block-start: 1px solid oklch(0.88 0.01 285);
+	}
+
+	.troca h3 {
+		margin: 0;
+		font-size: 1rem;
+	}
+
+	.troca-planos {
+		display: grid;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.troca-planos li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.troca-planos small {
+		color: var(--ink-muted);
+		font-size: 0.8125rem;
+	}
+
+	.troca-aviso {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.75rem;
+		margin: 0;
+		padding: 0.75rem 1rem;
+		border-inline-start: 4px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--surface-warm);
+	}
+
 	.pedidos {
 		display: grid;
 		gap: 0.75rem;

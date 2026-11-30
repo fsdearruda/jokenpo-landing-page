@@ -15,8 +15,10 @@ interface Props {
 	open: boolean;
 	pixDiscountBp?: number;
 	plan?: { nivel: number; nome: string; precoCentavos: number; beneficios: string[] };
+	/** Plan upgrade of a signed-in member: no contact step, paid with the subscription's own method. */
+	upgrade?: { nome: string; email: string; forma: 'CARTAO' | 'PIX' };
 }
-const { kind, open, pixDiscountBp = 0, plan } = Astro.props;
+const { kind, open, pixDiscountBp = 0, plan, upgrade } = Astro.props;
 const shop = kind === 'shop';
 const whatsappHref = `https://wa.me/${site.contact.whatsapp.replace(/\D/g, '')}`;
 // Local sandbox only (`pnpm sandbox`): a stand-in for the Payment Brick that talks to the fake Mercado Pago
@@ -35,6 +37,9 @@ const copy = {
 	perMonth: '/mês',
 	renewNote: 'Renova todo mês. Cancele quando quiser em Minha conta.',
 	changePlan: 'Trocar de plano',
+	upgradeTitle: 'Mudar para',
+	upgradeNote: 'O novo plano começa agora e o mês atual termina hoje.',
+	upgradeStepTitle: '1. Sua assinatura',
 };
 ---
 	<div
@@ -43,6 +48,7 @@ const copy = {
 		data-kind={kind}
 		data-plan-level={plan?.nivel}
 		data-plan-price={plan?.precoCentavos}
+		data-upgrade={upgrade?.forma}
 		data-mp-key={MP_PUBLIC_KEY}
 		data-desconto-pix={pixDiscountBp}
 		data-sandbox-mp={sandboxMp || undefined}
@@ -50,7 +56,7 @@ const copy = {
 		<p class="checkout-voltar">
 			<a href={shop ? '/loja#sacola' : '/membros#planos'}><Icon name="lucide:chevron-left" size={16} weight={3} /> {shop ? 'Voltar para a sacola' : copy.backLink}</a>
 		</p>
-		<h1>{shop ? 'Finalizar compra' : `${copy.title} ${plan!.nome}`}</h1>
+		<h1>{shop ? 'Finalizar compra' : `${upgrade ? copy.upgradeTitle : copy.title} ${plan!.nome}`}</h1>
 
 		{
 			!open ? (
@@ -106,8 +112,8 @@ const copy = {
 					<div class="checkout-grid" data-role="conteudo" hidden>
 						<div class="checkout-passos">
 							<section class="form-panel" aria-labelledby="dados-titulo">
-								<h2 id="dados-titulo">1. Seus dados</h2>
-								<div class="checkout-gate" data-role="gate" role="group" aria-labelledby="gate-titulo">
+								<h2 id="dados-titulo">{upgrade ? copy.upgradeStepTitle : '1. Seus dados'}</h2>
+								<div class="checkout-gate" data-role="gate" role="group" aria-labelledby="gate-titulo" hidden={!!upgrade}>
 									<h3 class="checkout-gate-title" id="gate-titulo">Já é cliente da Jokenpo?</h3>
 									<p>{shop ? 'Entre com o CPF ou e-mail do seu cadastro na loja. O pedido fica ligado à sua conta.' : copy.gateText}</p>
 									<div class="checkout-gate-actions">
@@ -171,7 +177,14 @@ const copy = {
 									)}
 									<button type="submit" class="button button-yellow form-submit" data-role="continuar">Continuar para pagamento</button>
 								</form>
-								<div class="dados-resumo" data-role="dados-resumo" hidden></div>
+								<div class="dados-resumo" data-role="dados-resumo" hidden={!upgrade}>
+									{upgrade && (
+										<>
+											<div>{upgrade.nome}</div>
+											<div>{upgrade.email}</div>
+										</>
+									)}
+								</div>
 								<p class="checkout-account" data-role="conta-status" role="status" hidden></p>
 								<form id="c-sair" method="post" action={shop ? '/api/membros/sair?voltar=finalizar' : `/api/membros/sair?voltar=assinar&plano=${plan!.nivel}`} hidden></form>
 							</section>
@@ -225,7 +238,7 @@ const copy = {
 									</li>
 								))}
 							</ul>
-							<p class="form-help">{copy.renewNote}</p>
+							<p class="form-help">{upgrade ? copy.upgradeNote : copy.renewNote}</p>
 							<a class="resumo-trocar" href="/membros#planos">{copy.changePlan}</a>
 						</aside>
 					)}

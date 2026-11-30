@@ -2,11 +2,14 @@
 import { MP_PUBLIC_KEY } from 'astro:env/server';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import Checkout from '../../components/checkout/Checkout.astro';
-import { planosDoSite } from '../../lib/assinaturas';
+import { CONTRATO_TROCA_IMEDIATA, membroDaSessao, planosDoSite } from '../../lib/assinaturas';
+import { sql } from '../../lib/db';
+import { sessaoDaRequisicao } from '../../lib/sessao-http';
 import type { PlanoFoto } from '../../lib/pdv/sync';
 
 // Plan checkout (`?plano=N`): the same checkout as the shop, paying the first month creates the subscription.
-// Never cached or indexed.
+// `&troca=1`: upgrade of the signed-in member to a bigger plan, paid now with the subscription's own method (no contact
+// step). Never cached or indexed.
 export const prerender = false;
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 
@@ -24,6 +27,18 @@ const chosen = planos.find((p) => p.nivel === requested);
 // No (or an unknown) plan: back to the comparison, keeping `novo` from the login page
 if (!chosen) return Astro.redirect(planos.length ? '/membros#planos' : '/membros', 303);
 
+// Upgrade: only for an active member moving to a bigger plan, with the store PC able to start it now
+let upgrade: { nome: string; email: string; forma: 'CARTAO' | 'PIX' } | undefined;
+if (Astro.url.searchParams.has('troca')) {
+	const sessao = await sessaoDaRequisicao(Astro.cookies).catch(() => null);
+	const membro = sessao ? await membroDaSessao(sessao).catch(() => null) : null;
+	const current = membro ? planos.find((p) => p.nivel === membro.nivel) : undefined;
+	const [sync] = await sql()<{ versao_pdv: number | null }[]>`SELECT versao_pdv FROM pdv_sync WHERE id = 1`.catch(() => []);
+	const allowed = membro?.status === 'ATIVA' && !!current && chosen.precoCentavos > current.precoCentavos && (sync?.versao_pdv ?? 0) >= CONTRATO_TROCA_IMEDIATA;
+	if (!allowed) return Astro.redirect('/membros/conta', 303);
+	upgrade = { nome: membro!.nome, email: membro!.email, forma: membro!.forma };
+}
+
 const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
 const guests = (count: number) => (count === 1 ? '1 pessoa adicional' : `${count} pessoas adicionais`);
 const hours = chosen.weeklyBoardgameHours ?? 0;
@@ -35,6 +50,6 @@ const beneficios = [
 ];
 ---
 
-<BaseLayout title={`Assinar ${chosen.nome} | Jokenpo`} description="Assine um plano da Jokenpo com cartão ou Pix." path="/membros/assinar" robots="noindex, nofollow">
-	<Checkout kind="plan" open={open} plan={{ nivel: chosen.nivel, nome: chosen.nome, precoCentavos: chosen.precoCentavos, beneficios }} />
+<BaseLayout title={`${upgrade ? 'Mudar para' : 'Assinar'} ${chosen.nome} | Jokenpo`} description="Assine um plano da Jokenpo com cartão ou Pix." path="/membros/assinar" robots="noindex, nofollow">
+	<Checkout kind="plan" open={open} plan={{ nivel: chosen.nivel, nome: chosen.nome, precoCentavos: chosen.precoCentavos, beneficios }} upgrade={upgrade} />
 </BaseLayout>

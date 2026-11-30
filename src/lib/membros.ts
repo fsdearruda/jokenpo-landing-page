@@ -78,9 +78,12 @@ export const novoPagoAte = (pagoAte: Date | null, pagoEm: Date) => somarUmMes(pa
 /** Dias antes do vencimento em que o Pix do mês seguinte já pode ser pago (e o lembrete sai). */
 export const DIAS_ANTES_DO_VENCIMENTO = 5;
 
-/** Pix mensal: pode pagar a próxima mensalidade? (nunca pagou, venceu, ou vence em até 5 dias). */
+/** Paying ahead: at most one month beyond the one running (the current month paid, the next one can be paid now). */
+export const DIAS_PAGAMENTO_ANTECIPADO = 32;
+
+/** Monthly Pix: can the member pay the next month now? Never paid, expired, or at most one month already paid ahead. */
 export function podePagarPix(pagoAte: Date | null, agora = new Date()) {
-	return !pagoAte || pagoAte.getTime() - agora.getTime() <= DIAS_ANTES_DO_VENCIMENTO * 86_400_000;
+	return !pagoAte || pagoAte.getTime() - agora.getTime() <= DIAS_PAGAMENTO_ANTECIPADO * 86_400_000;
 }
 
 /** Lembrete do Pix: vence em até 5 dias (ou venceu há menos de 10) e ainda não foi lembrado neste vencimento. */

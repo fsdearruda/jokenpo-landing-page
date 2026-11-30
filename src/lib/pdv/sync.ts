@@ -26,7 +26,7 @@ export const MAX_ITENS_POR_PEDIDO = 20;
  * Contract version sent on every PDV request (`x-pdv-versao`) and echoed by the website (`x-site-versao`).
  * Bump whenever the protocol adds new capabilities required by either side.
  */
-export const VERSAO_CONTRATO = 4;
+export const VERSAO_CONTRATO = 5;
 
 /** SHA-256 hex digest of an 11-digit CPF for privacy-safe customer matching between PDV and website. */
 export const hashCpf = (cpf: string): string =>
@@ -91,6 +91,11 @@ export interface EventoAssinaturaPaga {
     pagoEm: string;
     mpAssinatura: string | null; // id da assinatura recorrente no Mercado Pago (cartão)
     cliente: { nome: string; cpf: string; email: string; telefone: string };
+    /**
+     * Plan upgrade paid on the site (contract 5): the new cycle starts at `pagoEm`, ending the running one there,
+     * instead of after the last paid cycle. Absent = the usual rule (append after the last cycle).
+     */
+    imediato?: true;
   };
 }
 
@@ -489,7 +494,10 @@ function lerEventoAssinatura(id: number, criadoEm: string, e: Record<string, unk
   if (!nome || !cpf || !/^\d{11}$/.test(cpf) || !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !telefone || !/^\d{10,13}$/.test(telefone)) return null;
   return {
     id, tipo: "ASSINATURA_PAGA", assinaturaId, criadoEm,
-    payload: { nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone } },
+    payload: {
+      nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone },
+      ...(p.imediato === true ? { imediato: true as const } : {}),
+    },
   };
 }
 
