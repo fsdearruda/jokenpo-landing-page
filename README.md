@@ -170,7 +170,10 @@ a loja mesmo com `shop.enabled` desligado no CMS. Ctrl+C para tudo e nada fica s
 Código em `scripts/sandbox/`.
 
 Com o PDV de verdade (cópia local, `SANDBOX_PDV_DIR` em `.env.sandbox.local`): `pnpm sandbox:pdv`. O site usa um
-Postgres local que guarda os dados (`SANDBOX_DATABASE_URL`) e o PDV roda junto em `http://localhost:3000`.
+Postgres local que guarda os dados (`SANDBOX_DATABASE_URL`) e o PDV roda junto em `http://localhost:3000`. Com
+`SANDBOX_MP_ACCESS_TOKEN` e `SANDBOX_MP_PUBLIC_KEY` (credenciais **de teste** da aplicação) no `.env.sandbox.local`,
+usa o ambiente de teste do Mercado Pago no lugar do falso (o script confere que o token é de usuário de teste); os
+pagamentos chegam pela consulta do site, porque o aviso do Mercado Pago não alcança o localhost.
 
 **Mercado Pago de teste no preview do `develop`.** As credenciais de teste da aplicação ficam só em Preview
 (develop) na Vercel, com `PREVIEW_SHOP=1`, que abre a loja no preview mesmo com `shop.enabled` desligado (em
