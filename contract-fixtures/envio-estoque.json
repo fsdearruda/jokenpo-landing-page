@@ -123,27 +123,33 @@
     "planos": [
       {
         "nivel": 1,
-        "nome": "Assinatura 1",
+        "nome": "JokenPlay",
         "precoCentavos": 6000,
         "inscricoes": 4,
         "consumacaoCentavos": 1000,
-        "descontoBp": 0
+        "descontoBp": 0,
+        "weeklyBoardgameHours": 4,
+        "boardgameGuests": 1
       },
       {
         "nivel": 2,
-        "nome": "Assinatura 2",
+        "nome": "JokenPlus",
         "precoCentavos": 12000,
         "inscricoes": 8,
-        "consumacaoCentavos": 2000,
-        "descontoBp": 0
+        "consumacaoCentavos": 1500,
+        "descontoBp": 0,
+        "weeklyBoardgameHours": 6,
+        "boardgameGuests": 2
       },
       {
         "nivel": 3,
-        "nome": "Assinatura 3",
+        "nome": "JokenPro",
         "precoCentavos": 18000,
         "inscricoes": 12,
         "consumacaoCentavos": 3000,
-        "descontoBp": 500
+        "descontoBp": 500,
+        "weeklyBoardgameHours": 8,
+        "boardgameGuests": 3
       }
     ]
   },

@@ -1,12 +1,12 @@
 {
 	"origem": "larissarruda/jokenpo-pdv",
-	"commit": "87d576f67eda9c032dd5b75db8c68f2ece70f177+alterado",
+	"commit": "e46ca615a1c754f0c856872d54b539bbc1d7023f+alterado",
 	"arquivos": {
-		"src/lib/pdv/sync.ts": "d0dbe54e111b51537729ce5e4cf6feb07487c7837e8ea7355cd6641324d21d3b",
+		"src/lib/pdv/sync.ts": "39c65b2d027e6c89fc2d3f4c168700dd3b9861a26f07d5102458d72798756346",
 		"contract-fixtures/README.md": "3e34a4ca98959aa99ad03d727dd1a68574b8ce9b1626c6c8648e5a9aa7389a3d",
 		"contract-fixtures/ack.json": "2a389f99d5e671c177c5aa0db257ddea5cb7f82ce846bf264fd5af6e2a6324d0",
 		"contract-fixtures/envio-estoque-pdv-antigo.json": "92dcb0f7495dbdb26ae9b6bea060de2ee52e6a28eef90b45ec1b2fa02ea7e82d",
-		"contract-fixtures/envio-estoque.json": "c8a1c36801e3b85c670393bad82a11757fd929fbdce3b7b749438c24847878e2",
+		"contract-fixtures/envio-estoque.json": "1086eb8721f0d9b70c2986e97df8687e0e31883742e3db6d6796de01f3423427",
 		"contract-fixtures/envio-foto.json": "213800873a863578fa097e7559d5b68229eb9fd646217b3118568c35771e902a",
 		"contract-fixtures/eventos.json": "a9c686e93281a2c2e0e29645c81eec2ef1326654d60095b7d1b9ebce99cee4b0"
 	}

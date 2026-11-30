@@ -245,14 +245,16 @@ export interface LojaFoto {
   planos?: PlanoFoto[];
 }
 
-/** Plano de assinatura como o site mostra e cobra. */
+/** Membership plan as displayed and billed on the website. */
 export interface PlanoFoto {
   nivel: number;
   nome: string;
   precoCentavos: number;
-  inscricoes: number;          // inscrições em torneios semanais por mês
-  consumacaoCentavos: number;  // consumação na loja por mês
-  descontoBp: number;          // desconto nas compras (500 = 5%)
+  inscricoes: number;            // weekly tournament entries per month
+  consumacaoCentavos: number;    // store credit per month
+  descontoBp: number;            // store discount (500 = 5%)
+  weeklyBoardgameHours?: number; // included boardgame hours per week
+  boardgameGuests?: number;      // additional guests included for boardgame sessions
 }
 
 /** Foto de produto enviada pelo PDV (POST /api/pdv-sync/foto). O site guarda e devolve a URL pública. */
@@ -512,8 +514,14 @@ export function lerPlanos(v: unknown): PlanoFoto[] | null {
     const nivel = inteiro(raw?.nivel, 1, 99), nome = texto(raw?.nome, 60), preco = inteiro(raw?.precoCentavos, 100, 10_000_000);
     const inscricoes = inteiro(raw?.inscricoes, 0, 100), consumacao = inteiro(raw?.consumacaoCentavos, 0, 10_000_000), desconto = inteiro(raw?.descontoBp, 0, 5_000);
     if (!nivel || !nome || !preco || inscricoes === null || consumacao === null || desconto === null) return null;
+    const weeklyBoardgameHours = raw?.weeklyBoardgameHours === undefined ? undefined : inteiro(raw.weeklyBoardgameHours, 0, 168);
+    const boardgameGuests = raw?.boardgameGuests === undefined ? undefined : inteiro(raw.boardgameGuests, 0, 20);
+    if (weeklyBoardgameHours === null || boardgameGuests === null) return null;
     if (out.some((p) => p.nivel === nivel)) return null;
-    out.push({ nivel, nome, precoCentavos: preco, inscricoes, consumacaoCentavos: consumacao, descontoBp: desconto });
+    const plan: PlanoFoto = { nivel, nome, precoCentavos: preco, inscricoes, consumacaoCentavos: consumacao, descontoBp: desconto };
+    if (weeklyBoardgameHours !== undefined) plan.weeklyBoardgameHours = weeklyBoardgameHours;
+    if (boardgameGuests !== undefined) plan.boardgameGuests = boardgameGuests;
+    out.push(plan);
   }
   return out.sort((a, b) => a.nivel - b.nivel);
 }

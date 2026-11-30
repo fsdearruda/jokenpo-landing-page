@@ -14,14 +14,11 @@ const products = [
 	{ produtoId: 'p-booster', sku: 'BO-01', nome: 'Booster Pokémon Escarlate e Violeta', categoria: 'Boosters', grupo: 'Lacrados', precoCentavos: 2990, disponivel: 24 },
 ];
 const priceOf = Object.fromEntries(products.map((p) => [p.produtoId, p.precoCentavos]));
-const plans = [1, 2, 3].map((level) => ({
-	nivel: level,
-	nome: `Assinatura ${level}`,
-	precoCentavos: 6000 * level,
-	inscricoes: 4 * level,
-	consumacaoCentavos: 1000 * level,
-	descontoBp: level === 3 ? 500 : 0,
-}));
+const plans = [
+	{ nivel: 1, nome: 'JokenPlay', precoCentavos: 6000, inscricoes: 4, consumacaoCentavos: 1000, descontoBp: 0, weeklyBoardgameHours: 4, boardgameGuests: 1 },
+	{ nivel: 2, nome: 'JokenPlus', precoCentavos: 12000, inscricoes: 8, consumacaoCentavos: 1500, descontoBp: 0, weeklyBoardgameHours: 6, boardgameGuests: 2 },
+	{ nivel: 3, nome: 'JokenPro', precoCentavos: 18000, inscricoes: 12, consumacaoCentavos: 3000, descontoBp: 500, weeklyBoardgameHours: 8, boardgameGuests: 3 },
+];
 
 export function fakeStorePc({ siteUrl, token, log = console.log }) {
 	const state = { seq: 0, cursor: 0, number: 100, orders: {}, subscriptions: {} };
