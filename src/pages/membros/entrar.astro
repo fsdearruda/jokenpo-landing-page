@@ -12,14 +12,14 @@ Astro.response.headers.set('Referrer-Policy', 'no-referrer');
 const token = Astro.url.searchParams.get('t');
 let expirado = false;
 
-// Coming from the subscription form (`?voltar=assinar&plano=N`) or the checkout (`?voltar=finalizar`): remember it in a
+// Coming from the plan checkout (`?voltar=assinar&plano=N`) or the checkout (`?voltar=finalizar`): remember it in a
 // short cookie so that, once the e-mail link is confirmed in this browser, the visitor goes back there (with the chosen
 // plan) instead of the account page.
 type ReturnTarget = { kind: 'assinar' | 'finalizar'; plan: string | null };
 const RETURN_COOKIE = 'jokenpo_voltar';
-const returnUrl = ({ kind, plan }: ReturnTarget) => (kind === 'finalizar' ? '/loja/finalizar' : `/membros${plan ? `?plano=${plan}` : ''}#assinar`);
+const returnUrl = ({ kind, plan }: ReturnTarget) => (kind === 'finalizar' ? '/loja/finalizar' : plan ? `/membros/assinar?plano=${plan}` : '/membros#planos');
 const newCustomerUrl = ({ kind, plan }: ReturnTarget) =>
-	kind === 'finalizar' ? '/loja/finalizar?novo=1' : `/membros?novo=1${plan ? `&plano=${plan}` : ''}#assinar`;
+	kind === 'finalizar' ? '/loja/finalizar?novo=1' : plan ? `/membros/assinar?plano=${plan}&novo=1` : '/membros#planos';
 const parseTarget = (value: string | null | undefined): ReturnTarget | null => {
 	const match = /^(assinar|finalizar)(?::([1-9]))?$/.exec(value ?? '');
 	return match ? { kind: match[1] as ReturnTarget['kind'], plan: match[1] === 'assinar' ? (match[2] ?? null) : null } : null;

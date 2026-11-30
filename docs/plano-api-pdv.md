@@ -154,10 +154,13 @@ consulta o Mercado Pago se ninguém consultou há 20 s; a checagem de saúde e a
 (`conciliarPixVencidos`). Gerar um Pix novo, ou trocar para o cartão, cancela o Pix aberto no Mercado Pago.
 
 **Assinatura.** `/membros` mostra os planos que o PDV manda (`pdv_sync.planos`) e só aceita cadastro com o PC no
-contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão.
-- Cartão: o site cria uma assinatura sem plano (`/preapproval`, `pending`) e leva o cliente ao checkout do Mercado Pago.
-  Cada cobrança aprovada (`subscription_authorized_payment`, conferida em `/v1/payments`) vira `ASSINATURA_PAGA`.
-- Pix mensal: o membro gera o Pix em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
+contrato 3 e o Mercado Pago configurado; fora disso, manda assinar no balcão. "Assinar" abre `/membros/assinar?plano=N`,
+o mesmo checkout da loja (`src/components/checkout/Checkout.astro`): "Seus dados" (com CPF e o aceite das regras,
+conferidos em `/api/membros/validar` sem gravar nada) e "Pagamento" com o Payment Brick (só cartão de crédito e Pix).
+- Cartão: o site cria a assinatura sem plano já autorizada com o token do Brick (`/preapproval` com `card_token_id`,
+  `authorized`); cartão recusado não grava nada. Cada cobrança aprovada (`subscription_authorized_payment`, conferida em
+  `/v1/payments`) vira `ASSINATURA_PAGA`.
+- Pix mensal: o primeiro Pix aparece no próprio checkout, que espera o pagamento; os seguintes, em `/membros/conta`. O Mercado Pago não tem Pix Automático na API pública
   (conferido em 28/11/2026), então 5 dias antes de vencer a faxina manda e-mail com o link do Pix seguinte.
 - Conta do membro: login só por e-mail. `/membros/entrar` pede o e-mail e manda um link de uso único (15 min; só o hash
   fica no banco). O link abre uma página com o botão "Entrar" (scanners de e-mail não gastam o link) e então abre a sessão

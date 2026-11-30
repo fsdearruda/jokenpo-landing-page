@@ -22,11 +22,19 @@ export function cpfValido(cpf: string): boolean {
 export type DadosAssinatura = { nivel: number; forma: FormaAssinatura; nome: string; cpf: string; email: string; telefone: string };
 
 /** Confere o formulário de assinatura. Devolve os dados limpos ou a mensagem do primeiro problema (com o campo). */
-export function validarAssinatura(bruto: unknown, planos: PlanoFoto[]): { ok: true; dados: DadosAssinatura } | { ok: false; campo: string; mensagem: string } {
+/**
+ * Checks a sign-up. `formaOpcional`: the checkout's first step (contact details), before the payment method is picked
+ * in the payment step; the method then defaults to PIX in the answer and is not used.
+ */
+export function validarAssinatura(
+	bruto: unknown,
+	planos: PlanoFoto[],
+	opcoes: { formaOpcional?: boolean } = {},
+): { ok: true; dados: DadosAssinatura } | { ok: false; campo: string; mensagem: string } {
 	const b = (typeof bruto === 'object' && bruto ? bruto : {}) as Record<string, unknown>;
 	const nivel = Number(b.nivel);
 	if (!planos.some((p) => p.nivel === nivel)) return { ok: false, campo: 'nivel', mensagem: 'Escolha um plano para continuar.' };
-	const forma = b.forma === 'CARTAO' || b.forma === 'PIX' ? b.forma : null;
+	const forma = b.forma === 'CARTAO' || b.forma === 'PIX' ? b.forma : opcoes.formaOpcional ? 'PIX' : null;
 	if (!forma) return { ok: false, campo: 'forma', mensagem: 'Escolha como deseja pagar.' };
 	const nome = String(b.nome ?? '').trim().replace(/\s+/g, ' ');
 	if (nome.length < 2 || nome.length > 80) return { ok: false, campo: 'nome', mensagem: 'Informe seu nome completo.' };

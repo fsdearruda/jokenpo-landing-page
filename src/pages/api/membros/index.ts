@@ -11,9 +11,12 @@ import { COOKIE_SESSAO, opcoesDoCookie } from '../../../lib/sessao-membro';
 export const prerender = false;
 
 /**
- * POST /api/membros — assinatura pelo site. Corpo: `{ nivel, forma: 'CARTAO' | 'PIX', nome, cpf, email, telefone, aceite }`.
- * Responde `{ redirecionar }` (página do Mercado Pago para o cartão, ou a página da assinatura com o Pix; a resposta
- * já abre a sessão do membro) ou `{ jaMembro: true }` (o link de acesso foi para o e-mail cadastrado). Dado inválido: 400 com `detalhes.campo`.
+ * POST /api/membros: sign-up on the site. Body: `{ nivel, forma: 'CARTAO' | 'PIX', nome, cpf, email, telefone, aceite,
+ * checkout?: true, cartao?: { token } }`. From the checkout page (`checkout`): card is authorized with the Payment
+ * Brick's token (refused = 402 PAGAMENTO_RECUSADO) and answers `{ redirecionar }` (the account page); Pix answers
+ * `{ redirecionar, pix }` with the first month's code to show. Without `checkout` (legacy): `{ redirecionar }` to Mercado
+ * Pago's card page or the account page. The answer opens the member session. `{ jaMembro: true }`: the access link went
+ * to the registered e-mail. Invalid data: 400 with `detalhes.campo`.
  */
 export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	let ip: string | undefined;
@@ -49,13 +52,15 @@ export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	} catch {
 		return json({ erro: { codigo: 'ERRO_INTERNO', mensagem: 'Não foi possível concluir a assinatura. Tente novamente.' } }, 503);
 	}
+	const b = body as { checkout?: unknown; cartao?: { token?: unknown } } | null;
+	const pagamento = b?.checkout === true ? { cardToken: typeof b.cartao?.token === 'string' ? b.cartao.token : undefined } : undefined;
 	return handle(async () => {
-		const resultado = await assinar(v.dados);
+		const resultado = await assinar(v.dados, pagamento);
 		if ('jaMembro' in resultado) return resultado;
 		// A visitor without an account gets a session limited to this subscription (see sessao-membro.ts); a signed-in
 		// one keeps their full session, which already sees every subscription of their e-mail.
 		if (!signedIn) cookies.set(COOKIE_SESSAO, resultado.sessao.valor, opcoesDoCookie(resultado.sessao.expira));
-		return { redirecionar: resultado.redirecionar };
+		return { redirecionar: resultado.redirecionar, ...(resultado.pix ? { pix: resultado.pix } : {}) };
 	});
 };
 

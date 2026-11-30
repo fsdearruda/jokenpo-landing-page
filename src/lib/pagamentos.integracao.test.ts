@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from './db';
-import { assinar, cancelarAssinatura, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
+import { assinar, cancelarAssinatura, verificarCadastro, faxinaDasAssinaturas, membroDaSessao, membrosDaSessao, pedidosDaSessao, pixDaMensalidade } from './assinaturas';
 import { carteiraDoPedido, conciliarPixVencidos, estornarPendentes, lerDadosPagamento, pagarPedido, processarCobrancaMp } from './pagamentos';
 import { abrirSessao, consumirLink, encerrarSessao, pedirLinkDeLogin, sessaoDoCookie } from './sessao-membro';
 import { cloudPdv, confirmarEventos, estadoDaSincronizacao, listarEventos, receberEstoque } from './pdv/cloud';
@@ -23,6 +23,7 @@ const emails: { to: string[]; subject: string; text: string }[] = [];
 const chamadas: string[] = [];
 let assinaturaMp: Record<string, unknown> = {};
 let cobrancaMp: Record<string, unknown> = {};
+const preapprovalBodies: Record<string, unknown>[] = [];
 let pagamentoMp: Record<string, unknown> = {};
 let nOrder = 0;
 const preferencias: Record<string, unknown>[] = [];
@@ -76,6 +77,13 @@ const fetchFalso = vi.fn(async (entrada: string | URL | Request, init?: RequestI
 		return resposta(o);
 	}
 	if (metodo === 'POST' && url.pathname === '/preapproval') {
+		preapprovalBodies.push(corpo);
+		// card token from the checkout page: tok-ok is authorized right away, anything else is refused (4xx)
+		if (corpo.card_token_id) {
+			if (corpo.card_token_id !== 'tok-ok') return resposta({ message: 'Card token rejected', status: 400 }, 400);
+			assinaturaMp = { id: 'PRE1', status: 'authorized', external_reference: corpo.external_reference };
+			return resposta(assinaturaMp, 201);
+		}
 		assinaturaMp = { id: 'PRE1', status: 'pending', external_reference: corpo.external_reference, init_point: 'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=PRE1' };
 		return resposta(assinaturaMp, 201);
 	}
@@ -119,6 +127,7 @@ beforeEach(async () => {
 	preferencias.length = 0;
 	emails.length = 0;
 	chamadas.length = 0;
+	preapprovalBodies.length = 0;
 	delete process.env.MP_WEBHOOK_SECRET;
 	await receberEstoque(envio(), 3);
 });
@@ -409,6 +418,42 @@ describe('assinatura pelo site', () => {
 		await sql()`UPDATE mp_pagamento SET atualizado_em = now() - interval '1 hour'`;
 		expect((await estadoDaSincronizacao()).pagamentosParaResolver).toBe(1);
 		expect((await listarEventos(0, 50, 3)).some((e) => e.tipo === 'ASSINATURA_PAGA')).toBe(false);
+	});
+
+	it('checkout page, card: authorized with the card token, then the first charge activates it', async () => {
+		const r = await assinar({ ...dados, forma: 'CARTAO', nivel: 3 }, { cardToken: 'tok-ok' });
+		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta') });
+		expect(preapprovalBodies.at(-1)).toMatchObject({ card_token_id: 'tok-ok', status: 'authorized' });
+		const id = await idDoMembro();
+		expect((await sql()`SELECT mp_assinatura, mp_link FROM membro WHERE id = ${id}`)[0]).toEqual({ mp_assinatura: 'PRE1', mp_link: null });
+
+		cobrancaMp = { id: 8, preapproval_id: 'PRE1', transaction_amount: 180, payment: { id: 1000, status: 'approved' } };
+		pagamentoMp = { id: 1000, status: 'approved', transaction_amount: 180, date_approved: new Date().toISOString() };
+		expect(await processarCobrancaMp('8')).toBe('APROVADO');
+		expect((await ver(id)).status).toBe('ATIVA');
+	});
+
+	it('checkout page, card refused: nothing is saved', async () => {
+		await expect(assinar({ ...dados, forma: 'CARTAO' }, { cardToken: 'tok-recusa' })).rejects.toMatchObject({ code: 'PAGAMENTO_RECUSADO', status: 402 });
+		expect((await sql()`SELECT count(*)::int AS n FROM membro`)[0].n).toBe(0);
+		expect(emails).toHaveLength(0);
+	});
+
+	it('checkout page, Pix: the answer carries the first month code', async () => {
+		const r = await assinar(dados, {});
+		expect(r).toMatchObject({ redirecionar: expect.stringContaining('/membros/conta'), pix: { valorCentavos: 12000, qrCode: 'pix-ORD1', status: 'PENDENTE' } });
+	});
+
+	it('checkout first step: an active subscription on the CPF stops there, saving nothing', async () => {
+		expect(await verificarCadastro(dados)).toEqual({ ok: true });
+		await assinar(dados);
+		await sql()`UPDATE membro SET status = 'ATIVA'`;
+		await sql()`DELETE FROM membro_login`; // the sign-up's own link would hit the one-a-minute limit
+		emails.length = 0;
+		expect(await verificarCadastro(dados)).toEqual({ jaMembro: true });
+		expect(emails).toHaveLength(1); // access link to the registered e-mail
+		expect(await verificarCadastro({ ...dados, email: 'outro@exemplo.com' })).toEqual({ jaMembro: true });
+		expect(emails).toHaveLength(1);
 	});
 
 	it('cartão recorrente: checkout do Mercado Pago, cobrança mensal uma vez só e cancelamento lá', async () => {

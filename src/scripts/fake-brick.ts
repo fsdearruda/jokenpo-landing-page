@@ -5,6 +5,7 @@
  */
 type Settings = {
 	initialization: { amount: number; preferenceId?: string };
+	customization?: { paymentMethods?: { debitCard?: string; maxInstallments?: number } };
 	callbacks: { onReady: () => void; onSubmit: (data: { selectedPaymentMethod: string; formData: Record<string, unknown> }) => Promise<void> };
 };
 
@@ -13,7 +14,7 @@ export function mountFakeBrick(container: HTMLElement, settings: Settings, mpUrl
 		['credit_card:tok-ok', 'Cartão de crédito (teste: aprovado)'],
 		['credit_card:tok-recusa', 'Cartão de crédito (teste: recusado)'],
 		['credit_card:tok-analise', 'Cartão de crédito (teste: em análise)'],
-		['debit_card:tok-ok', 'Cartão de débito (teste: aprovado)'],
+		...(settings.customization?.paymentMethods?.debitCard ? [['debit_card:tok-ok', 'Cartão de débito (teste: aprovado)'] as [string, string]] : []),
 		['bank_transfer:pix', 'Pix'],
 		...(settings.initialization.preferenceId ? [['wallet_purchase:', 'Mercado Pago (saldo)'] as [string, string]] : []),
 	];
@@ -22,7 +23,7 @@ export function mountFakeBrick(container: HTMLElement, settings: Settings, mpUrl
 	form.innerHTML = `<fieldset class="form-choices"><legend class="form-legend">Forma de pagamento (sandbox)</legend>${options
 		.map(([value, label], i) => `<label class="form-choice"><input type="radio" name="meio" value="${value}" ${i === 0 ? 'checked' : ''}/> <span>${label}</span></label>`)
 		.join('')}</fieldset>
-		<div class="form-field"><label for="fake-parcelas">Parcelas</label><select class="form-input" id="fake-parcelas"><option>1</option><option>3</option><option>6</option></select></div>
+		<div class="form-field"${(settings.customization?.paymentMethods?.maxInstallments ?? 12) > 1 ? '' : ' hidden'}><label for="fake-parcelas">Parcelas</label><select class="form-input" id="fake-parcelas"><option>1</option><option>3</option><option>6</option></select></div>
 		<button class="button button-yellow form-submit" type="submit">Pagar R$ ${settings.initialization.amount.toFixed(2).replace('.', ',')}</button>`;
 	form.addEventListener('submit', async (event) => {
 		event.preventDefault();

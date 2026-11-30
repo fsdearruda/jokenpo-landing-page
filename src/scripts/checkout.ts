@@ -1,8 +1,12 @@
 /**
- * /loja/finalizar in the browser. Step 1: contact details create the order (the server prices it and holds the
- * units). Step 2: Mercado Pago's Payment Brick (credit card with installments, debit card, Pix, Mercado Pago balance;
- * no boleto). Card answers right away; Pix shows the QR code here and this page waits for it; Mercado Pago balance
- * goes to Mercado Pago and comes back to the order page.
+ * The checkout in the browser (src/components/checkout/Checkout.astro), for the shop bag (/loja/finalizar) and for a
+ * membership plan (/membros/assinar).
+ * Shop. Step 1: contact details create the order (the server prices it and holds the units). Step 2: Mercado Pago's
+ * Payment Brick (credit card with installments, debit card, Pix, Mercado Pago balance; no boleto). Card answers right
+ * away; Pix shows the QR code here and this page waits for it; Mercado Pago balance goes to Mercado Pago and comes back
+ * to the order page.
+ * Plan. Step 1: contact details, CPF and the plan rules are checked (nothing saved). Step 2: the Payment Brick with
+ * credit card (charged every month) or Pix (first month); paying creates the subscription, then the account page.
  */
 import { initBotId } from 'botid/client/core';
 import { formatPrice, pixPrice } from '../lib/catalog';
@@ -36,6 +40,9 @@ declare global {
 const found = document.querySelector<HTMLElement>('[data-checkout]');
 if (found) {
 	const root = found;
+	const isPlan = root.dataset.kind === 'plan';
+	const planLevel = Number(root.dataset.planLevel);
+	const planPrice = Number(root.dataset.planPrice);
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 	let storageOk = true;
 	try {
@@ -45,14 +52,16 @@ if (found) {
 	}
 	root.dataset.checkoutReady = 'true';
 	$('[data-role="carregando"]').hidden = true;
-	if (!storageOk) {
+	if (!storageOk && !isPlan) {
 		$('[data-role="vazio"]').hidden = true;
 		$('[data-role="conteudo"]').hidden = true;
 		const bagError = $('[data-role="erro-sacola"]');
 		bagError.hidden = false;
 		bagError.focus();
 	} else {
-		initBotId({ protect: [{ path: '/api/pdv/pedidos', method: 'POST' }] });
+		initBotId({
+			protect: isPlan ? [{ path: '/api/membros', method: 'POST' }] : [{ path: '/api/pdv/pedidos', method: 'POST' }],
+		});
 		const form = $<HTMLFormElement>('[data-role="dados"]');
 	const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 	const formError = $('[data-role="dados-erro"]');
@@ -62,8 +71,12 @@ if (found) {
 	const pixBox = $('[data-role="pix"]');
 	const SESSION_KEY = 'jokenpo:checkout';
 
-	const bag: Line[] = lerSacola();
+	const bag: Line[] = isPlan ? [] : lerSacola();
 	let order: Order | null = null;
+	/** Plan: step 1 passed (the contact details are fixed); the shop uses `order` for the same. */
+	let planReady = false;
+	/** Plan: the sign-up answered with a Pix; the subscription exists and this page waits for the payment. */
+	let planPix = false;
 	let brick: BrickController | null = null;
 	let pollTimer: number | undefined;
 
@@ -122,12 +135,12 @@ if (found) {
 	});
 
 	/* Account opt-in (first-time buyers): ticking it asks for the CPF, the one thing an account needs on top of the contact */
-	const accountOptIn = $('[data-role="conta-optin"]');
-	const accountCheck = field('criarConta');
-	const cpfBox = $('[data-role="conta-cpf"]');
+	const accountOptIn = root.querySelector<HTMLElement>('[data-role="conta-optin"]');
+	const accountCheck = field('criarConta') as HTMLInputElement | null;
+	const cpfBox = root.querySelector<HTMLElement>('[data-role="conta-cpf"]');
 	const cpf = field('cpf');
-	accountCheck.addEventListener('change', () => {
-		cpfBox.hidden = !accountCheck.checked;
+	accountCheck?.addEventListener('change', () => {
+		cpfBox!.hidden = !accountCheck.checked;
 		cpf.required = accountCheck.checked;
 		if (accountCheck.checked) cpf.focus();
 	});
@@ -146,7 +159,7 @@ if (found) {
 	const gate = $('[data-role="gate"]');
 	const newNote = $('[data-role="new-note"]');
 	const showContactForm = (focusTarget?: HTMLElement) => {
-		if (order) return; // an order waiting for payment already took over the step
+		if (order || planReady) return; // a payment in progress already took over the step
 		gate.hidden = true;
 		form.hidden = false;
 		focusTarget?.focus();
@@ -165,8 +178,10 @@ if (found) {
 			$('[data-role="signed-in-email"]').textContent = client.maskedEmail;
 			$('[data-role="signed-in"]').hidden = false;
 			newNote.hidden = true;
-			accountOptIn.hidden = true; // already has an account
-			accountCheck.checked = false;
+			if (accountOptIn && accountCheck) {
+				accountOptIn.hidden = true; // already has an account
+				accountCheck.checked = false;
+			}
 			// the server uses the account e-mail anyway: fill it and keep the field out of the way
 			const email = field('email');
 			email.value = client.email;
@@ -184,9 +199,10 @@ if (found) {
 		if (data.nome.length < 2) return showFormError('Informe seu nome completo.', 'nome');
 		if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return showFormError('Informe um e-mail válido.', 'email');
 		if (data.telefone.length < 10) return showFormError('Informe um celular válido com DDD.', 'telefone');
-		const wantsAccount = accountCheck.checked && !accountOptIn.hidden;
+		const wantsAccount = !!accountCheck?.checked && !accountOptIn?.hidden;
 		const cpfDigits = cpf.value.replace(/\D/g, '');
-		if (wantsAccount && cpfDigits.length !== 11) return showFormError('Informe um CPF válido.', 'cpf');
+		if ((isPlan || wantsAccount) && cpfDigits.length !== 11) return showFormError('Informe um CPF válido.', 'cpf');
+		if (isPlan) return submitPlanDetails({ ...data, cpf: cpfDigits });
 		continueButton.disabled = true;
 		continueButton.textContent = 'Enviando…';
 		try {
@@ -248,6 +264,40 @@ if (found) {
 		box.hidden = false;
 	};
 
+	/* Plan, step 1: the server checks the details (and an active subscription on that CPF) without saving anything */
+	type PlanDetails = { nome: string; email: string; telefone: string; cpf: string };
+	let planDetails: PlanDetails | null = null;
+	async function submitPlanDetails(data: PlanDetails) {
+		const accepted = (field('aceite') as HTMLInputElement | null)?.checked === true;
+		if (!accepted) return showFormError('Confirme as regras do plano para continuar.', 'aceite');
+		continueButton.disabled = true;
+		continueButton.textContent = 'Enviando…';
+		try {
+			const response = await fetch('/api/membros/validar', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({ nivel: planLevel, ...data, aceite: true }),
+			});
+			const body = (await response.json().catch(() => null)) as { ok?: boolean; jaMembro?: boolean } | null;
+			if (!response.ok || !body) {
+				const erro = erroDa(body);
+				registrar('assinatura-erro', { status: response.status });
+				return showFormError(erro?.mensagem ?? 'Não foi possível continuar. Tente novamente.', (erro?.detalhes as { campo?: string } | undefined)?.campo);
+			}
+			if (body.jaMembro) return showFormError('Este CPF já tem uma assinatura ativa. Se o e-mail for o cadastrado, enviamos um link de acesso.');
+			planDetails = data;
+			planReady = true;
+			registrar('assinatura-dados', { nivel: planLevel });
+			showContactSummary(data);
+			await startPayment();
+		} catch {
+			showFormError('Sem conexão com a internet. Verifique sua rede e tente novamente.');
+		} finally {
+			continueButton.disabled = false;
+			continueButton.textContent = 'Continuar para pagamento';
+		}
+	}
+
 	/* Step 2: Payment Brick */
 	const loadSdk = () =>
 		new Promise<void>((resolve, reject) => {
@@ -267,24 +317,31 @@ if (found) {
 
 	/** Mounts the Payment Brick. After a failure (`keepError`), the message stays on screen and keeps the focus. */
 	async function startPayment(keepError = false) {
-		if (!order) return;
+		if (!order && !planReady) return;
 		payWait.hidden = true;
 		pixBox.hidden = true;
 		if (!keepError) {
 			payError.hidden = true;
 			$('#pagamento-titulo').focus();
 		}
-		// Mercado Pago balance needs a Checkout Pro preference; without it the Brick shows the other methods
-		const preference = fetch(`/api/pdv/pedidos/${order.id}/carteira`, { method: 'POST', headers: { accept: 'application/json' } })
-			.then((r) => (r.ok ? (r.json() as Promise<{ preferenciaId?: string }>) : null))
-			.then((b) => b?.preferenciaId)
-			.catch(() => undefined);
+		// Mercado Pago balance needs a Checkout Pro preference; without it the Brick shows the other methods.
+		// A plan has no balance option: a subscription is charged on a card or paid by Pix every month.
+		const preference = order
+			? fetch(`/api/pdv/pedidos/${order.id}/carteira`, { method: 'POST', headers: { accept: 'application/json' } })
+					.then((r) => (r.ok ? (r.json() as Promise<{ preferenciaId?: string }>) : null))
+					.then((b) => b?.preferenciaId)
+					.catch(() => undefined)
+			: Promise.resolve(undefined);
 		try {
 			brick?.unmount();
 			brick = null;
 			const settings: BrickSettings = {
-				initialization: { amount: order.totalCentavos / 100, payer: { email: field('email').value.trim() } },
-				customization: { paymentMethods: { creditCard: 'all', debitCard: 'all', bankTransfer: 'all', maxInstallments: 12 } },
+				initialization: { amount: (order ? order.totalCentavos : planPrice) / 100, payer: { email: field('email').value.trim() } },
+				customization: {
+					paymentMethods: order
+						? { creditCard: 'all', debitCard: 'all', bankTransfer: 'all', maxInstallments: 12 }
+						: { creditCard: 'all', bankTransfer: 'all', maxInstallments: 1 },
+				},
 				callbacks: {
 					onReady: () => {},
 					onSubmit: (data) => pay(data),
@@ -310,6 +367,7 @@ if (found) {
 	}
 
 	async function pay({ selectedPaymentMethod, formData }: BrickSubmit) {
+		if (isPlan) return payPlan({ selectedPaymentMethod, formData });
 		if (!order) return;
 		payError.hidden = true;
 		// Mercado Pago balance: the Brick takes the customer to Mercado Pago (the order page picks it up on return)
@@ -353,6 +411,53 @@ if (found) {
 		finish();
 	}
 
+	/* Plan, step 2: paying creates the subscription. Card: authorized with the Brick's token, then the account page.
+	   Pix: the first month's code shows here and this page waits for it. */
+	async function payPlan({ selectedPaymentMethod, formData }: BrickSubmit) {
+		if (!planDetails) return;
+		payError.hidden = true;
+		const pix = selectedPaymentMethod === 'bank_transfer';
+		registrar('pagamento-iniciar', { metodo: selectedPaymentMethod, assinatura: true });
+		try {
+			const response = await fetch('/api/membros', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({
+					nivel: planLevel,
+					...planDetails,
+					aceite: true,
+					forma: pix ? 'PIX' : 'CARTAO',
+					checkout: true,
+					...(pix ? {} : { cartao: { token: formData.token } }),
+				}),
+			});
+			const body = (await response.json().catch(() => null)) as { redirecionar?: string; pix?: Payment; jaMembro?: boolean } | null;
+			if (!response.ok || !body) {
+				const erro = erroDa(body);
+				registrar(erro?.codigo === 'PAGAMENTO_RECUSADO' ? 'pagamento-recusado' : 'assinatura-erro', { metodo: selectedPaymentMethod });
+				showPayError(erro?.mensagem ?? 'Não foi possível processar o pagamento. Tente novamente.');
+				await startPayment(true); // a card token works once: a fresh form for the next try
+				return;
+			}
+			if (body.jaMembro) {
+				showPayError('Este CPF já tem uma assinatura ativa. Se o e-mail for o cadastrado, enviamos um link de acesso.');
+				return;
+			}
+			registrar('assinatura-checkout', { nivel: planLevel, forma: pix ? 'PIX' : 'CARTAO' });
+			if (pix && body.pix?.qrCode) {
+				planPix = true;
+				brick?.unmount();
+				brick = null;
+				showPix(body.pix);
+				return;
+			}
+			location.assign(body.redirecionar ?? '/membros/conta');
+		} catch {
+			showPayError('Sem conexão com a internet. Verifique sua rede e tente novamente.');
+			await startPayment(true);
+		}
+	}
+
 	function showPix(p: Payment) {
 		pixBox.hidden = false;
 		const img = $<HTMLImageElement>('[data-role="pix-qr"]');
@@ -360,15 +465,18 @@ if (found) {
 		if (p.qrCodeBase64) img.src = `data:image/png;base64,${p.qrCodeBase64}`;
 		$<HTMLTextAreaElement>('[data-role="pix-codigo"]').value = p.qrCode ?? '';
 		const until = p.expiraEm ? new Date(p.expiraEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Fortaleza' }) : null;
-		$('[data-role="pix-status"]').textContent = until
-			? `Pague ${formatPrice(p.valorCentavos)} até ${until}. Esta tela atualiza sozinha após a confirmação.`
-			: `Pague ${formatPrice(p.valorCentavos)}. Esta tela atualiza sozinha após a confirmação.`;
+		$('[data-role="pix-status"]').textContent = isPlan
+			? 'Pague o Pix para ativar seu plano. Esta tela atualiza sozinha.'
+			: until
+				? `Pague ${formatPrice(p.valorCentavos)} até ${until}. Esta tela atualiza sozinha após a confirmação.`
+				: `Pague ${formatPrice(p.valorCentavos)}. Esta tela atualiza sozinha após a confirmação.`;
 		$<HTMLButtonElement>('[data-role="pix-copiar"]').focus();
 		window.clearTimeout(pollTimer);
 		pollTimer = window.setTimeout(poll, 4_000);
 	}
 
 	async function poll() {
+		if (isPlan) return pollPlan();
 		if (!order) return;
 		try {
 			const response = await fetch(`/api/pdv/pedidos/${order.id}`, { headers: { accept: 'application/json' } });
@@ -380,6 +488,25 @@ if (found) {
 					showPayError('O código Pix expirou. Escolha a forma de pagamento novamente.');
 					await startPayment(true);
 					return;
+				}
+			}
+		} catch {
+			/* offline: try again */
+		}
+		pollTimer = window.setTimeout(poll, document.visibilityState === 'visible' ? 4_000 : 15_000);
+	}
+
+	/* Plan: the subscription page's own status call (the sign-up opened the member session) */
+	async function pollPlan() {
+		if (!planPix) return;
+		try {
+			const response = await fetch('/api/membros/estado', { method: 'POST', headers: { accept: 'application/json' } });
+			if (response.ok) {
+				const body = (await response.json()) as { membro: { status: string }; pix: Payment | null };
+				if (body.membro.status === 'ATIVA' || body.pix?.status === 'APROVADO') return location.assign('/membros/conta');
+				if (body.pix?.status === 'EXPIRADO') {
+					// the subscription stays pending: the account page generates a new code
+					return location.assign('/membros/conta');
 				}
 			}
 		} catch {
@@ -416,6 +543,8 @@ if (found) {
 	});
 	$('[data-role="trocar"]').addEventListener('click', () => {
 		window.clearTimeout(pollTimer);
+		// Plan with a Pix on screen: the subscription already exists; a new payment replaces it (same CPF)
+		planPix = false;
 		void startPayment();
 	});
 
@@ -450,7 +579,9 @@ if (found) {
 		}
 	};
 
-	if (bag.length === 0) {
+	if (isPlan) {
+		$('[data-role="conteudo"]').hidden = false;
+	} else if (bag.length === 0) {
 		$('[data-role="vazio"]').hidden = false;
 		$('[data-role="conteudo"]').hidden = true;
 	} else {

@@ -125,6 +125,14 @@ export function startFakeMercadoPago({ port, siteUrl, log = console.log }) {
 		// ── Preapproval (card subscription) ──
 		if (req.method === 'POST' && url.pathname === '/preapproval') {
 			const id = `presandbox${randomUUID().slice(0, 8)}`;
+			// Card token from the checkout page (status authorized): tok-ok charges the first month, anything else is refused
+			if (body.card_token_id) {
+				if (body.card_token_id !== 'tok-ok') return send(400, { message: 'Card token rejected (sandbox)', status: 400 });
+				const pre = { ...body, id, status: 'pending' };
+				preapprovals.set(id, pre);
+				authorizeCard(pre);
+				return send(201, pre);
+			}
 			const pre = { ...body, id, status: 'pending', init_point: `${base}/_checkout/${id}` };
 			preapprovals.set(id, pre);
 			return send(201, pre);

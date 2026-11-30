@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from './db';
 import { enviarEmail } from './email';
 import { membroPrincipal, podePagarPix, precisaLembrete, type DadosAssinatura } from './membros';
-import { buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, mercadoPagoConfigurado } from './mp/cliente';
+import { buscarAssinatura, cancelarAssinaturaMp, criarAssinaturaCartao, ErroMercadoPago, mercadoPagoConfigurado } from './mp/cliente';
 import { cancelarPixAntigos, novoPix, registrarCancelamento, type PixPublico } from './pagamentos';
 import type { PlanoFoto } from './pdv/sync';
 import { PdvError } from './pdv/types';
@@ -54,13 +54,29 @@ const data = (d: Date) => d.toLocaleDateString('pt-BR', { timeZone: 'America/For
 const primeiroNome = (nome: string) => nome.split(' ')[0];
 
 /**
- * Sign-up on the site. Card: returns the Mercado Pago page to register the card. Pix: returns the account page, where the
- * first month's Pix is generated. Either way the visitor gets a session limited to the new subscription, and the
- * e-mail carries an access link.
+ * The checkout's first step for a plan: an active subscription on that CPF stops here (an access link goes out when the
+ * e-mail is the registered one, as in `assinar`). Saves nothing.
+ */
+export async function verificarCadastro(d: DadosAssinatura): Promise<{ ok: true } | { jaMembro: true }> {
+	const [ativa] = await sql()<{ email: string }[]>`SELECT email FROM membro WHERE cpf = ${d.cpf} AND status = 'ATIVA' LIMIT 1`;
+	if (!ativa) return { ok: true };
+	if (ativa.email.toLowerCase() === d.email) await pedirLinkDeLogin(d.email);
+	return { jaMembro: true };
+}
+
+/**
+ * Sign-up on the site. With `pagamento` (the checkout page): card = the subscription is authorized with the Payment
+ * Brick's card token (a refused card throws PAGAMENTO_RECUSADO and nothing is saved); Pix = the answer carries the first
+ * month's Pix to show on the page. Without it (legacy): card returns Mercado Pago's page to register the card, Pix the
+ * account page. Either way the visitor gets a session limited to the new subscription, and the e-mail carries an access
+ * link.
  * CPF with an active subscription: an access link is sent only if the e-mail matches the registered one (otherwise anyone
  * with someone else's CPF could flood their inbox).
  */
-export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: string; sessao: CookieSessao } | { jaMembro: true }> {
+export async function assinar(
+	d: DadosAssinatura,
+	pagamento?: { cardToken?: string },
+): Promise<{ redirecionar: string; sessao: CookieSessao; pix?: PixPublico } | { jaMembro: true }> {
 	const { planos, assinaturaOnline } = await planosDoSite();
 	const plano = planos.find((p) => p.nivel === d.nivel);
 	if (!assinaturaOnline || !plano) throw new PdvError('STATUS_INVALIDO', 'A assinatura pelo site está pausada. Assine no balcão da loja.', 503);
@@ -78,12 +94,37 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 		await registrarCancelamento(p.id, 'Substituída por um cadastro novo');
 	}
 	const id = randomUUID();
-	await db`
-		INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone)
-		VALUES (${id}, ${d.nivel}, ${d.forma}, ${d.nome}, ${d.cpf}, ${d.email}, ${d.telefone})`;
 	const conta = `${SITE_URL}/membros/conta`;
+	// Card on the checkout page: authorize first, so a refused card leaves no half-made subscription behind
+	let authorizedId: string | null = null;
+	if (d.forma === 'CARTAO' && pagamento) {
+		if (!pagamento.cardToken) throw new PdvError('DADOS_INVALIDOS', 'Dados do cartão incompletos. Tente novamente.', 400);
+		try {
+			const a = await criarAssinaturaCartao({
+				ref: { tipo: 'ASSINATURA', id },
+				valorCentavos: plano.precoCentavos,
+				email: d.email,
+				motivo: `Jokenpo · ${plano.nome}`,
+				voltarPara: conta,
+				cardToken: pagamento.cardToken,
+			});
+			if (a.status !== 'authorized') {
+				await cancelarAssinaturaMp(a.id).catch(() => {});
+				throw new PdvError('PAGAMENTO_RECUSADO', 'Cartão recusado. Confira os dados ou use outro cartão.', 402);
+			}
+			authorizedId = a.id;
+		} catch (error) {
+			if (error instanceof ErroMercadoPago && error.status >= 400 && error.status < 500) {
+				throw new PdvError('PAGAMENTO_RECUSADO', 'Cartão recusado. Confira os dados ou use outro cartão.', 402);
+			}
+			throw error;
+		}
+	}
+	await db`
+		INSERT INTO membro (id, nivel, forma, nome, cpf, email, telefone, mp_assinatura)
+		VALUES (${id}, ${d.nivel}, ${d.forma}, ${d.nome}, ${d.cpf}, ${d.email}, ${d.telefone}, ${authorizedId})`;
 	let destino = conta;
-	if (d.forma === 'CARTAO') {
+	if (d.forma === 'CARTAO' && !pagamento) {
 		const a = await criarAssinaturaCartao({
 			ref: { tipo: 'ASSINATURA', id },
 			valorCentavos: plano.precoCentavos,
@@ -96,6 +137,12 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 		destino = a.link;
 	}
 	const sessao = await abrirSessao(d.email, id);
+	// Pix on the checkout page: the first month's code goes back with the answer
+	let pix: PixPublico | undefined;
+	if (d.forma === 'PIX' && pagamento) {
+		const [linha] = await db<LinhaMembro[]>`SELECT * FROM membro WHERE id = ${id}`;
+		pix = await pixDaMensalidade(paraMembro(linha));
+	}
 	await avisar(d.email, `Sua assinatura ${plano.nome} na Jokenpo`, [
 		`Olá, ${primeiroNome(d.nome)}! Sua assinatura do plano ${plano.nome} (${brl(plano.precoCentavos)}/mês) foi registrada.`,
 		d.forma === 'CARTAO'
@@ -105,7 +152,7 @@ export async function assinar(d: DadosAssinatura): Promise<{ redirecionar: strin
 		await criarLinkDeLogin(d.email, DIAS_DO_LINK_LONGO * 86_400_000),
 		`O link funciona uma única vez e expira em ${DIAS_DO_LINK_LONGO} dias. Depois, é só pedir um novo em ${SITE_URL}/membros/entrar.`,
 	]).catch((error) => console.error('[assinaturas] e-mail de cadastro não saiu', error instanceof Error ? error.message : error));
-	return { redirecionar: destino, sessao };
+	return { redirecionar: destino, sessao, ...(pix ? { pix } : {}) };
 }
 
 async function avisar(para: string, assunto: string, linhas: string[]) {

@@ -1,0 +1,40 @@
+---
+import { MP_PUBLIC_KEY } from 'astro:env/server';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Checkout from '../../components/checkout/Checkout.astro';
+import { planosDoSite } from '../../lib/assinaturas';
+import type { PlanoFoto } from '../../lib/pdv/sync';
+
+// Plan checkout (`?plano=N`): the same checkout as the shop, paying the first month creates the subscription.
+// Never cached or indexed.
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+
+let planos: PlanoFoto[] = [];
+let open = false;
+try {
+	const result = await planosDoSite();
+	planos = result.planos;
+	open = result.assinaturaOnline && !!MP_PUBLIC_KEY;
+} catch {
+	open = false;
+}
+const requested = Number(Astro.url.searchParams.get('plano'));
+const chosen = planos.find((p) => p.nivel === requested);
+// No (or an unknown) plan: back to the comparison, keeping `novo` from the login page
+if (!chosen) return Astro.redirect(planos.length ? '/membros#planos' : '/membros', 303);
+
+const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
+const guests = (count: number) => (count === 1 ? '1 pessoa adicional' : `${count} pessoas adicionais`);
+const hours = chosen.weeklyBoardgameHours ?? 0;
+const beneficios = [
+	`${chosen.inscricoes} inscrições em torneios por mês`,
+	`${brl(chosen.consumacaoCentavos)} de consumação por mês`,
+	...(hours ? [`${hours}h de boardgame por semana${chosen.boardgameGuests ? `, com ${guests(chosen.boardgameGuests)}` : ''}`] : []),
+	...(chosen.descontoBp ? [`${chosen.descontoBp / 100}% de desconto nas compras`] : []),
+];
+---
+
+<BaseLayout title={`Assinar ${chosen.nome} | Jokenpo`} description="Assine um plano da Jokenpo com cartão ou Pix." path="/membros/assinar" robots="noindex, nofollow">
+	<Checkout kind="plan" open={open} plan={{ nivel: chosen.nivel, nome: chosen.nome, precoCentavos: chosen.precoCentavos, beneficios }} />
+</BaseLayout>

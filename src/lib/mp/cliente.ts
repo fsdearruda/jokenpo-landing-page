@@ -171,17 +171,26 @@ export async function cancelarOrder(id: string) {
 }
 
 /**
- * Assinatura no cartão sem plano (status `pending`): o Mercado Pago devolve o `init_point`, a página dele onde o
- * membro cadastra o cartão. Depois disso ele cobra todo mês sozinho e avisa por webhook.
+ * Card subscription without a plan. With `cardToken` (the Payment Brick's card token, checkout on the site) it is
+ * created `authorized`: Mercado Pago charges the first month right away and then every month, notifying by webhook;
+ * a refused card answers 4xx. Without it (`pending`) Mercado Pago returns the `init_point`, its own page to register
+ * the card.
  */
-export async function criarAssinaturaCartao(a: { ref: Referencia; valorCentavos: number; email: string; motivo: string; voltarPara: string }): Promise<AssinaturaMp> {
+export async function criarAssinaturaCartao(a: {
+	ref: Referencia;
+	valorCentavos: number;
+	email: string;
+	motivo: string;
+	voltarPara: string;
+	cardToken?: string;
+}): Promise<AssinaturaMp> {
 	const json = await chamar('POST', '/preapproval', {
 		reason: a.motivo.slice(0, 150),
 		external_reference: referencia(a.ref),
 		payer_email: a.email,
 		auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: a.valorCentavos / 100, currency_id: 'BRL' },
 		back_url: a.voltarPara,
-		status: 'pending',
+		...(a.cardToken ? { card_token_id: a.cardToken, status: 'authorized' } : { status: 'pending' }),
 	});
 	return exigir(lerAssinatura(json), 'criar assinatura');
 }
