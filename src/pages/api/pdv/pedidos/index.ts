@@ -4,6 +4,8 @@ import { handle, json, pedidosNoSite, readJson, type CriarPedidoInput } from '..
 import { dentroDoLimite, hashIp } from '../../../../lib/pdv/limite';
 import { site } from '../../../../lib/content';
 import { mercadoPagoConfigurado } from '../../../../lib/mp/cliente';
+import { signedInSubscriber } from '../../../../lib/customer-account';
+import { sessaoDaRequisicao } from '../../../../lib/sessao-http';
 
 export const prerender = false;
 
@@ -12,7 +14,7 @@ export const prerender = false;
  * pays; the store PC gets it with the approved payment). Body: `{ itens: [{ produtoId, quantidade }], nomeContato,
  * telefoneContato, emailContato }`. Without Mercado Pago the shop takes orders by WhatsApp only.
  */
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = async ({ request, clientAddress, cookies }) => {
 	let ip: string | undefined;
 	try {
 		ip = clientAddress;
@@ -38,6 +40,9 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 	if (!body || typeof body !== 'object') {
 		return json({ erro: { codigo: 'FORMATO_INVALIDO', mensagem: 'JSON inválido.' } }, 400);
 	}
+	// Signed in with a store account: the order goes under the account e-mail (that is how it is linked to the customer)
+	const signedIn = await (async () => signedInSubscriber(await sessaoDaRequisicao(cookies)))().catch(() => null);
+	if (signedIn) body.emailContato = signedIn.email;
 	return handle((pdv) =>
 		pdv.criarPedido(
 			{

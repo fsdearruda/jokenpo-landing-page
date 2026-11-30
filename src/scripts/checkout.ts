@@ -121,6 +121,40 @@ if (found) {
 		phone.setSelectionRange(pos, pos);
 	});
 
+	/* Who is buying: a signed-in store customer (account e-mail, also enforced by the server) or a first-timer.
+	   The contact fields stay behind the "Já é cliente?" step until one of the two is clear. */
+	const gate = $('[data-role="gate"]');
+	const newNote = $('[data-role="new-note"]');
+	const showContactForm = (focusTarget?: HTMLElement) => {
+		if (order) return; // an order waiting for payment already took over the step
+		gate.hidden = true;
+		form.hidden = false;
+		focusTarget?.focus();
+	};
+	$('[data-role="gate-new"]').addEventListener('click', () => showContactForm(field('nome')));
+	if (new URLSearchParams(location.search).has('novo')) {
+		newNote.hidden = false;
+		showContactForm();
+	}
+	fetch('/api/membros/sessao', { headers: { accept: 'application/json' } })
+		.then((response) => (response.ok ? response.json() : null))
+		.then((data: { cliente?: { firstName: string; email: string; maskedEmail: string } | null } | null) => {
+			const client = data?.cliente;
+			if (!client) return;
+			$('[data-role="signed-in-name"]').textContent = client.firstName || 'você';
+			$('[data-role="signed-in-email"]').textContent = client.maskedEmail;
+			$('[data-role="signed-in"]').hidden = false;
+			newNote.hidden = true;
+			// the server uses the account e-mail anyway: fill it and keep the field out of the way
+			const email = field('email');
+			email.value = client.email;
+			email.closest<HTMLElement>('.form-field')!.hidden = true;
+			showContactForm();
+		})
+		.catch(() => {
+			/* stay on the "Já é cliente?" step */
+		});
+
 	/* Step 1: create the order */
 	form.addEventListener('submit', async (event) => {
 		event.preventDefault();
@@ -363,6 +397,7 @@ if (found) {
 			order = body;
 			paintSummary();
 			form.hidden = true;
+			gate.hidden = true;
 			const box = $('[data-role="dados-resumo"]');
 			box.textContent = `Pedido #${body.numero}`;
 			box.hidden = false;

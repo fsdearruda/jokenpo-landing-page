@@ -76,8 +76,22 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 						<div class="checkout-passos">
 							<section class="form-panel" aria-labelledby="dados-titulo">
 								<h2 id="dados-titulo">1. Seus dados</h2>
-								<form class="form-grid" data-role="dados" novalidate>
+								<div class="checkout-gate" data-role="gate" role="group" aria-labelledby="gate-titulo">
+									<h3 class="checkout-gate-title" id="gate-titulo">Já é cliente da Jokenpo?</h3>
+									<p>Entre com o CPF ou e-mail do seu cadastro na loja. O pedido fica ligado à sua conta.</p>
+									<div class="checkout-gate-actions">
+										<a class="button button-yellow" href="/membros/entrar?voltar=finalizar">Entrar com CPF ou e-mail</a>
+										<button type="button" class="button" data-role="gate-new">É minha primeira vez</button>
+									</div>
+								</div>
+								<form class="form-grid" data-role="dados" novalidate hidden>
 									<p class="form-alert" id="dados-erro" data-role="dados-erro" role="alert" tabindex="-1" hidden></p>
+									<p class="checkout-account" data-role="signed-in" hidden>
+										<Icon name="lucide:check" size={18} />
+										<span>Comprando como <strong data-role="signed-in-name"></strong> (<span data-role="signed-in-email"></span>).</span>
+										<button type="submit" form="c-sair" class="link-botao">Não é você? Sair</button>
+									</p>
+									<p class="checkout-account" data-role="new-note" hidden>Não encontramos esse CPF na loja. Preencha seus dados para continuar.</p>
 									<div class="form-field">
 										<label for="c-nome">Nome completo</label>
 										<input class="form-input" id="c-nome" name="nome" type="text" autocomplete="name" maxlength="80" required aria-describedby="c-nome-erro" />
@@ -96,6 +110,7 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 									<button type="submit" class="button button-yellow form-submit" data-role="continuar">Continuar para pagamento</button>
 								</form>
 								<div class="dados-resumo" data-role="dados-resumo" hidden></div>
+								<form id="c-sair" method="post" action="/api/membros/sair?voltar=finalizar" hidden></form>
 							</section>
 
 							<section class="form-panel" aria-labelledby="pagamento-titulo">
@@ -368,5 +383,77 @@ const sandboxMp = import.meta.env.DEV && MP_PUBLIC_KEY?.startsWith('SANDBOX') ? 
 
 	.resumo-totais [hidden] {
 		display: none;
+	}
+
+	.checkout-gate {
+		display: grid;
+		gap: 0.75rem;
+		padding: 1.25rem;
+		border: 2px dashed var(--mist-dim);
+		border-radius: var(--radius-card);
+	}
+
+	.checkout-gate[hidden],
+	.checkout-account[hidden] {
+		display: none;
+	}
+
+	.checkout-gate p {
+		margin: 0;
+		color: var(--ink-muted);
+	}
+
+	.checkout-gate-title {
+		margin: 0;
+		font: 400 clamp(1.375rem, 1.1rem + 1vw, 1.75rem)/1.1 var(--font-display);
+	}
+
+	.checkout-gate-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		margin-block-start: 0.25rem;
+	}
+
+	.checkout-gate-actions .button {
+		flex: 1 1 14rem;
+		justify-content: center;
+	}
+
+	.checkout-gate-actions button.button {
+		background: var(--white);
+	}
+
+	.checkout-account {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
+		margin: 0;
+		padding: 0.75rem 1rem;
+		border-inline-start: 4px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--surface-warm);
+		color: var(--ink);
+	}
+
+	.checkout-account :global(.icon) {
+		flex: none;
+	}
+
+	.form-field[hidden] {
+		display: none;
+	}
+
+	.link-botao {
+		min-block-size: 44px;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--ink);
+		font: 600 0.875rem/1 var(--font-body);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		cursor: pointer;
 	}
 </style>
