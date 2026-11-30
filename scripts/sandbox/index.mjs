@@ -22,7 +22,7 @@
  * Webhooks cannot reach localhost, so payments arrive by the site's polling, as a fallback does in production.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
@@ -122,7 +122,12 @@ if (mpTest) Object.assign(env, { MP_ACCESS_TOKEN: mpTest.token, MP_PUBLIC_KEY: m
 const mp = mpTest ? null : await startFakeMercadoPago({ port: mpPort, siteUrl, log: say('mercado pago') });
 
 const astro = spawn('pnpm', ['exec', 'astro', 'dev', '--port', String(sitePort)], { env, stdio: ['ignore', 'pipe', 'inherit'] });
-astro.stdout.on('data', (chunk) => process.stdout.write(chunk));
+// Also saved to sandbox.log (gitignored), so e-mails can be searched from another terminal
+const siteLog = createWriteStream('sandbox.log');
+astro.stdout.on('data', (chunk) => {
+	process.stdout.write(chunk);
+	siteLog.write(chunk);
+});
 
 let stopping = false;
 const stop = async () => {
@@ -186,7 +191,7 @@ if (withPdv) {
   Shop:            ${siteUrl}/loja   (filled by the PDV's first sync, a few seconds after it starts)
   Membership:      ${siteUrl}/membros
   Mercado Pago:    ${mpTest ? `test environment (seller ${mpTest.seller}): pay with a test buyer and the test cards` : `fake, pay a Pix at http://127.0.0.1:${mpPort}/_pay`}
-  Emails are printed in the site log: pnpm exec astro dev logs | grep -A8 "sandbox mail"
+  Emails:          printed here as [sandbox mail], and saved: grep -A20 "sandbox mail" sandbox.log
   Ctrl+C stops everything; both databases keep their data.
 `);
 } else {
@@ -202,7 +207,7 @@ if (withPdv) {
   Checkout:        add items, open the bag, Finalizar compra; the payment form has test cards, Pix and balance
   Pay a Pix:       http://127.0.0.1:${mpPort}/_pay   (the fake Mercado Pago)
   Emails are not sent (no Resend key): after signing up you land on the member page directly, so keep that tab.
-  Login by e-mail link: the e-mail is printed in the site log: pnpm exec astro dev logs | grep -A8 "sandbox mail". Sign-up tabs are limited to that subscription; the link opens everything for the e-mail.
+  Login by e-mail link: the e-mail is printed here as [sandbox mail], and saved: grep -A20 "sandbox mail" sandbox.log. Sign-up tabs are limited to that subscription; the link opens everything for the e-mail.
   Ctrl+C stops everything.
 `);
 }

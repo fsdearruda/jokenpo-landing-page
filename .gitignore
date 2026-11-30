@@ -32,3 +32,4 @@ pnpm-debug.log*
 agent/
 .env*.local
 .lighthouseci/
+sandbox.log
