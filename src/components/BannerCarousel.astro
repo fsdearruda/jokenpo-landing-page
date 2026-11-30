@@ -537,8 +537,14 @@ const slides = await Promise.all(
 			flex-direction: column;
 			align-items: flex-start;
 			justify-content: center;
+			gap: 1rem;
 			min-block-size: 16.5rem;
-			padding: 1.5rem 1.25rem;
+			padding: 1.25rem;
+		}
+
+		/* Just enough room under the text for the 44px controls, 10px from the bottom */
+		.promo-banner.has-controls .banner-editorial {
+			padding-block-end: 4.125rem;
 		}
 	}
 

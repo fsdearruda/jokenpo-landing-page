@@ -318,10 +318,42 @@ const canCompute = scheduleData.hours.some((entry) => entry.days.length > 0);
 		color: var(--white);
 	}
 
-	@media (max-width: 480px) {
-		.today-main {
+	/* Phones: the label runs across the top instead of down the side, and the two cells stay side by side, so the
+	   board is about half as tall and the top banner fits on the first screen. */
+	@media (max-width: 800px) {
+		.today-board {
 			grid-template-columns: minmax(0, 1fr);
-			padding-inline: 0.875rem;
+		}
+
+		.today-stub {
+			place-items: center start;
+			padding: 0.5rem 0.875rem;
+			border-inline-end: 0;
+			border-block-end: 2px dashed var(--ink-3);
+			border-radius: calc(var(--radius-card) - 2px) calc(var(--radius-card) - 2px) 0 0;
+		}
+
+		.today-kicker {
+			writing-mode: horizontal-tb;
+			transform: none;
+		}
+
+		.today-main {
+			gap: 0.5rem 1rem;
+			padding: 0.75rem 0.875rem 0.25rem;
+		}
+
+		.today-label {
+			margin-block-end: 0.125rem;
+			font-size: 0.6875rem;
+		}
+
+		.today-value {
+			font-size: 0.875rem;
+		}
+
+		.today-route {
+			padding-block-start: 0.25rem;
 		}
 	}
 
