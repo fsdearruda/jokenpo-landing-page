@@ -1,9 +1,10 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { applyVerifiedLoginMeta } from '../../lib/customer-account';
 import { consumirLink, abrirSessao, COOKIE_SESSAO, opcoesDoCookie, sessaoDoCookie } from '../../lib/sessao-membro';
 
-// Member login. Without `t`: ask for the e-mail. With `t` (the link from the e-mail): a button confirms the access, so
-// mail scanners that open links do not use it up. Never cached or indexed; the link must not leak in a Referer.
+// Member & store customer login. Without `t`: ask for e-mail or CPF. With `t` (the link from the e-mail):
+// a button confirms access so mail scanners cannot consume it. Never cached or indexed.
 export const prerender = false;
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 Astro.response.headers.set('Referrer-Policy', 'no-referrer');
@@ -12,9 +13,10 @@ const token = Astro.url.searchParams.get('t');
 let expirado = false;
 if (token && Astro.request.method === 'POST') {
 	try {
-		const email = await consumirLink(token);
-		if (email) {
-			const sessao = await abrirSessao(email);
+		const consumed = await consumirLink(token);
+		if (consumed) {
+			await applyVerifiedLoginMeta(consumed.email, consumed.meta);
+			const sessao = await abrirSessao(consumed.email);
 			Astro.cookies.set(COOKIE_SESSAO, sessao.valor, opcoesDoCookie(sessao.expira));
 			return Astro.redirect('/membros/conta', 303);
 		}
@@ -27,7 +29,7 @@ if (token && Astro.request.method === 'POST') {
 }
 ---
 
-<BaseLayout title="Entrar | Jokenpo" description="Entre na sua assinatura da Jokenpo com um link enviado por e-mail." path="/membros/entrar" robots="noindex, nofollow">
+<BaseLayout title="Entrar | Jokenpo" description="Entre na sua conta da Jokenpo com seu e-mail ou CPF cadastrado na loja." path="/membros/entrar" robots="noindex, nofollow">
 	<div class="entrar" data-entrar>
 		{
 			expirado ? (
@@ -46,22 +48,100 @@ if (token && Astro.request.method === 'POST') {
 				<>
 					<form class="form-panel painel" data-role="form" novalidate>
 						<h1>Entrar na sua conta</h1>
-						<p>Informe seu e-mail para receber um link de acesso.</p>
+						<p>Informe seu e-mail ou CPF para receber um link de acesso.</p>
 						<p class="form-alert" data-role="erro" role="alert" tabindex="-1" hidden />
 						<div class="form-field">
-							<label for="e-email">E-mail</label>
-							<input class="form-input" id="e-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="e-email-erro" />
-							<p class="form-error" id="e-email-erro"></p>
+							<label for="e-identificador">E-mail ou CPF</label>
+							<input
+								class="form-input"
+								id="e-identificador"
+								name="identificador"
+								type="text"
+								autocomplete="username"
+								maxlength="120"
+								placeholder="seu@email.com ou 000.000.000-00"
+								required
+								aria-describedby="e-identificador-ajuda e-identificador-erro"
+							/>
+							<p class="form-help" id="e-identificador-ajuda">Já é cliente da loja? Digite seu CPF ou e-mail para entrar ou concluir seu cadastro.</p>
+							<p class="form-error" id="e-identificador-erro"></p>
 						</div>
-						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Enviar link</button>
+						<button type="submit" class="button button-yellow form-submit" data-role="enviar">Continuar</button>
 						<p class="form-help">
-							Ainda não é membro? <a href="/membros">Ver planos</a>
+							Quer conhecer os planos? <a href="/membros">Ver assinatura</a>
 						</p>
 					</form>
+
+					<form class="form-panel painel" data-role="completar" novalidate hidden>
+						<h1 tabindex="-1" data-role="completar-titulo">Adicionar e-mail</h1>
+						<p data-role="completar-texto"></p>
+						<p class="form-alert" data-role="completar-erro" role="alert" tabindex="-1" hidden />
+						<div class="form-field" data-role="phone4-wrap" hidden>
+							<label for="c-phone4">Últimos 4 dígitos do seu celular na loja</label>
+							<input
+								class="form-input"
+								id="c-phone4"
+								name="phoneLast4"
+								type="text"
+								inputmode="numeric"
+								autocomplete="off"
+								maxlength="4"
+								placeholder="0000"
+								aria-describedby="c-phone4-erro"
+							/>
+							<p class="form-error" id="c-phone4-erro"></p>
+						</div>
+						<div class="form-field">
+							<label for="c-email">Seu e-mail</label>
+							<input
+								class="form-input"
+								id="c-email"
+								name="email"
+								type="email"
+								inputmode="email"
+								autocomplete="email"
+								maxlength="120"
+								required
+								aria-describedby="c-email-erro"
+							/>
+							<p class="form-error" id="c-email-erro"></p>
+						</div>
+						<button type="submit" class="button button-yellow form-submit" data-role="completar-enviar">Enviar link de confirmação</button>
+						<button type="button" class="link-botao" data-role="voltar-login">Usar outro CPF ou e-mail</button>
+					</form>
+
+					<form class="form-panel painel" data-role="cadastrar" novalidate hidden>
+						<h1 tabindex="-1" data-role="cadastrar-titulo">Criar cadastro</h1>
+						<p>Ainda não achamos seu CPF na loja. Faça seu cadastro completo:</p>
+						<p class="form-alert" data-role="cadastrar-erro" role="alert" tabindex="-1" hidden />
+						<div class="form-field">
+							<label for="n-nome">Nome completo</label>
+							<input class="form-input" id="n-nome" name="nome" type="text" autocomplete="name" maxlength="80" required aria-describedby="n-nome-erro" />
+							<p class="form-error" id="n-nome-erro"></p>
+						</div>
+						<div class="form-field">
+							<label for="n-cpf">CPF</label>
+							<input class="form-input" id="n-cpf" name="cpf" type="text" inputmode="numeric" autocomplete="off" maxlength="14" required aria-describedby="n-cpf-erro" />
+							<p class="form-error" id="n-cpf-erro"></p>
+						</div>
+						<div class="form-field">
+							<label for="n-email">E-mail</label>
+							<input class="form-input" id="n-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" required aria-describedby="n-email-erro" />
+							<p class="form-error" id="n-email-erro"></p>
+						</div>
+						<div class="form-field">
+							<label for="n-telefone">Celular com DDD</label>
+							<input class="form-input" id="n-telefone" name="telefone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(84) 90000-0000" maxlength="16" required aria-describedby="n-telefone-erro" />
+							<p class="form-error" id="n-telefone-erro"></p>
+						</div>
+						<button type="submit" class="button button-yellow form-submit" data-role="cadastrar-enviar">Enviar link de confirmação</button>
+						<button type="button" class="link-botao" data-role="voltar-cadastro">Voltar ao login</button>
+					</form>
+
 					<div class="form-panel painel" data-role="enviado" hidden>
 						<h1 tabindex="-1" data-role="enviado-titulo">Confira seu e-mail</h1>
 						<p data-role="enviado-texto" role="status"></p>
-						<button type="button" class="link-botao" data-role="reenviar">Enviar de novo ou usar outro e-mail</button>
+						<button type="button" class="link-botao" data-role="reenviar">Enviar de novo ou usar outro e-mail/CPF</button>
 					</div>
 				</>
 			)
@@ -105,6 +185,7 @@ if (token && Astro.request.method === 'POST') {
 		inline-size: 100%;
 	}
 
+	.painel .form-field[hidden],
 	.painel[hidden] {
 		display: none;
 	}
