@@ -1,0 +1,68 @@
+---
+import { MP_PUBLIC_KEY } from 'astro:env/server';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Checkout from '../../components/checkout/Checkout.astro';
+import { CONTRATO_TROCA_IMEDIATA, membroDaSessao, planosDoSite } from '../../lib/assinaturas';
+import { sql } from '../../lib/db';
+import { sessaoDaRequisicao } from '../../lib/sessao-http';
+import type { PlanoFoto } from '../../lib/pdv/sync';
+
+// Plan checkout (`?plano=N`): the same checkout as the shop, paying the first month creates the subscription.
+// `&troca=1`: upgrade of the signed-in member to a bigger plan, paid now with the subscription's own method (no contact
+// step). Never cached or indexed.
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+
+let planos: PlanoFoto[] = [];
+let open = false;
+try {
+	const result = await planosDoSite();
+	planos = result.planos;
+	open = result.assinaturaOnline && !!MP_PUBLIC_KEY;
+} catch {
+	open = false;
+}
+const requested = Number(Astro.url.searchParams.get('plano'));
+const chosen = planos.find((p) => p.nivel === requested);
+// No (or an unknown) plan: back to the comparison, keeping `novo` from the login page
+if (!chosen) return Astro.redirect(planos.length ? '/membros#planos' : '/membros', 303);
+
+// Upgrade: only for an active member moving to a bigger plan, with the store PC able to start it now.
+// Renewal: active card member whose discounted first month was paid separately and still needs recurring setup.
+let upgrade: { nome: string; email: string; forma: 'CARTAO' | 'PIX' } | undefined;
+let renewal: { nome: string; email: string; pagoAte: string | null } | undefined;
+const isUpgrade = Astro.url.searchParams.has('troca');
+const isRenewal = Astro.url.searchParams.has('renovar');
+const sessao = await sessaoDaRequisicao(Astro.cookies).catch(() => null);
+const signedInMember = sessao ? await membroDaSessao(sessao).catch(() => null) : null;
+// An active member does not sign up again: plan changes and card renewal live on the account page
+if (!isUpgrade && !isRenewal && signedInMember?.status === 'ATIVA') return Astro.redirect('/conta#troca-titulo', 303);
+if (isRenewal) {
+	const renewalLevel = signedInMember?.troca && !signedInMember.troca.imediata ? signedInMember.troca.nivel : signedInMember?.nivel;
+	const allowed = signedInMember?.status === 'ATIVA' && signedInMember.forma === 'CARTAO' && signedInMember.renewalPending;
+	if (!allowed || !renewalLevel) return Astro.redirect('/conta', 303);
+	if (requested !== renewalLevel) return Astro.redirect(`/membros/assinar?plano=${renewalLevel}&renovar=1`, 303);
+	renewal = { nome: signedInMember.nome, email: signedInMember.email, pagoAte: signedInMember.pagoAte };
+} else if (isUpgrade) {
+	const membro = signedInMember;
+	const current = membro ? planos.find((p) => p.nivel === membro.nivel) : undefined;
+	const [sync] = await sql()<{ versao_pdv: number | null }[]>`SELECT versao_pdv FROM pdv_sync WHERE id = 1`.catch(() => []);
+	const allowed = membro?.status === 'ATIVA' && !!current && chosen.precoCentavos > current.precoCentavos && (sync?.versao_pdv ?? 0) >= CONTRATO_TROCA_IMEDIATA;
+	if (!allowed) return Astro.redirect('/conta', 303);
+	upgrade = { nome: membro!.nome, email: membro!.email, forma: membro!.forma };
+}
+
+const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
+const guests = (count: number) => (count === 1 ? '1 pessoa adicional' : `${count} pessoas adicionais`);
+const hours = chosen.weeklyBoardgameHours ?? 0;
+const beneficios = [
+	`${chosen.inscricoes} inscrições em torneios por mês`,
+	`${brl(chosen.consumacaoCentavos)} de consumação por mês`,
+	...(hours ? [`${hours}h de boardgame por semana${chosen.boardgameGuests ? `, com ${guests(chosen.boardgameGuests)}` : ''}`] : []),
+	...(chosen.descontoBp ? [`${chosen.descontoBp / 100}% de desconto nas compras`] : []),
+];
+---
+
+<BaseLayout title={`${upgrade ? 'Mudar para' : renewal ? 'Ativar renovação ·' : 'Assinar'} ${chosen.nome} | Jokenpo`} description="Assine um plano da Jokenpo com cartão ou Pix." path="/membros/assinar" robots="noindex, nofollow">
+	<Checkout kind="plan" open={open} plan={{ nivel: chosen.nivel, nome: chosen.nome, precoCentavos: chosen.precoCentavos, beneficios }} upgrade={upgrade} renewal={renewal} />
+</BaseLayout>

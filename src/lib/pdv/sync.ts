@@ -26,7 +26,7 @@ export const MAX_ITENS_POR_PEDIDO = 20;
  * Contract version sent on every PDV request (`x-pdv-versao`) and echoed by the website (`x-site-versao`).
  * Bump whenever the protocol adds new capabilities required by either side.
  */
-export const VERSAO_CONTRATO = 4;
+export const VERSAO_CONTRATO = 6;
 
 /** SHA-256 hex digest of an 11-digit CPF for privacy-safe customer matching between PDV and website. */
 export const hashCpf = (cpf: string): string =>
@@ -53,6 +53,7 @@ export interface EventoPedidoCriado {
     telefoneContato: string;
     /** Desconto no Pix (centésimos de %) que o cliente viu ao fazer o pedido. Ausente = site antigo. */
     descontoPixBp?: number;
+    couponBp?: number;
   };
 }
 
@@ -91,6 +92,11 @@ export interface EventoAssinaturaPaga {
     pagoEm: string;
     mpAssinatura: string | null; // id da assinatura recorrente no Mercado Pago (cartão)
     cliente: { nome: string; cpf: string; email: string; telefone: string };
+    /**
+     * Plan upgrade paid on the site (contract 5): the new cycle starts at `pagoEm`, ending the running one there,
+     * instead of after the last paid cycle. Absent = the usual rule (append after the last cycle).
+     */
+    imediato?: true;
   };
 }
 
@@ -357,6 +363,39 @@ export interface LojaFoto {
   descontoPixBp?: number;
   /** Planos de assinatura à venda (ativos). Ausente = PDV antigo (o site mantém o que tinha); lista vazia = nenhum. */
   planos?: PlanoFoto[];
+  /** Active website coupons. Omitted by older PDVs; an empty list disables all codes. */
+  coupons?: SiteCouponConfig[];
+}
+
+export interface SiteCouponConfig {
+  code: string;
+  discountBp: number;
+}
+
+/** Apply an order-level coupon after any payment-method discount. */
+export function couponTotal(cents: number, discountBp: number) {
+  return Math.max(1, cents - Math.round(cents * discountBp / 10_000));
+}
+
+export function normalizeCouponCode(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const code = input.trim().toUpperCase();
+  return /^[A-Z0-9][A-Z0-9_-]{2,31}$/.test(code) ? code : null;
+}
+
+function readSiteCoupons(value: unknown): SiteCouponConfig[] | null {
+  if (!Array.isArray(value)) return null;
+  const coupons: SiteCouponConfig[] = [];
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (!row || typeof row !== "object") return null;
+    const code = normalizeCouponCode(row.code);
+    const discountBp = inteiro(row.discountBp, 1, 9999);
+    if (!code || discountBp === null || seen.has(code)) return null;
+    seen.add(code);
+    coupons.push({ code, discountBp });
+  }
+  return coupons;
 }
 
 /** Membership plan as displayed and billed on the website. */
@@ -445,7 +484,8 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   const telefoneContato = texto(p.telefoneContato, 20);
   if (!numero || !nomeContato || !telefoneContato) return null;
   const descontoPixBp = p.descontoPixBp === undefined ? undefined : inteiro(p.descontoPixBp, 0, 5_000);
-  if (descontoPixBp === null) return null;
+  const couponBp = p.couponBp === undefined ? undefined : inteiro(p.couponBp, 1, 9999);
+  if (descontoPixBp === null || couponBp === null) return null;
   const itens: ItemEventoPedido[] = [];
   for (const bi of p.itens as Record<string, unknown>[]) {
     const produtoId = texto(bi?.produtoId, 64);
@@ -457,7 +497,7 @@ export function lerEvento(bruto: unknown): EventoSite | null {
   }
   return {
     id, tipo: "PEDIDO_CRIADO", pedidoId, criadoEm,
-    payload: { numero, itens: juntarItens(itens), nomeContato, telefoneContato, ...(descontoPixBp !== undefined ? { descontoPixBp } : {}) },
+    payload: { numero, itens: juntarItens(itens), nomeContato, telefoneContato, ...(descontoPixBp !== undefined ? { descontoPixBp } : {}), ...(couponBp !== undefined ? { couponBp } : {}) },
   };
 }
 
@@ -489,7 +529,10 @@ function lerEventoAssinatura(id: number, criadoEm: string, e: Record<string, unk
   if (!nome || !cpf || !/^\d{11}$/.test(cpf) || !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !telefone || !/^\d{10,13}$/.test(telefone)) return null;
   return {
     id, tipo: "ASSINATURA_PAGA", assinaturaId, criadoEm,
-    payload: { nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone } },
+    payload: {
+      nivel, valorCentavos, pagamentoId, metodo, forma, pagoEm, mpAssinatura, cliente: { nome, cpf, email: email.toLowerCase(), telefone },
+      ...(p.imediato === true ? { imediato: true as const } : {}),
+    },
   };
 }
 
@@ -640,8 +683,9 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
     const desconto = l?.descontoPixBp === undefined ? undefined : inteiro(l.descontoPixBp, 0, 5_000);
     if (acrescimo === null || desconto === null) return null;
     const planos = l?.planos === undefined ? undefined : lerPlanos(l.planos);
-    if (planos === null) return null;
-    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}) };
+    const coupons = l?.coupons === undefined ? undefined : readSiteCoupons(l.coupons);
+    if (planos === null || coupons === null) return null;
+    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}), ...(coupons ? { coupons } : {}) };
   }
   let assinaturasCanceladas: string[] | undefined;
   if (e.assinaturasCanceladas !== undefined) {

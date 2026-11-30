@@ -93,8 +93,11 @@ export async function requestEmailCompletion(input: { cpf: unknown; email: unkno
 	await sendVerificationLink(email, customer.first_name, { kind: 'LINK_EMAIL', customerId: customer.id });
 }
 
-/** Start full registration for a visitor whose CPF does not exist in the store PDV yet. */
-export async function requestCustomerSignup(input: { nome: unknown; cpf: unknown; email: unknown; telefone: unknown }): Promise<void> {
+/** Start full registration for a visitor whose CPF does not exist in the store PDV yet. True when the link went out. */
+export async function requestCustomerSignup(
+	input: { nome: unknown; cpf: unknown; email: unknown; telefone: unknown },
+	options: { longLink?: boolean } = {},
+): Promise<boolean> {
 	const name = String(input.nome ?? '').trim().replace(/\s+/g, ' ');
 	if (name.length < 2 || name.length > 80) throw new PdvError('DADOS_INVALIDOS', 'Informe seu nome completo.', 400);
 	const cpf = cleanCpfOrThrow(input.cpf);
@@ -112,7 +115,30 @@ export async function requestCustomerSignup(input: { nome: unknown; cpf: unknown
 		throw new PdvError('STATUS_INVALIDO', 'Já existe um cadastro com este CPF ou e-mail. Volte e entre normalmente.', 409);
 	}
 
-	await sendVerificationLink(email, name.split(' ')[0], { kind: 'SIGNUP', name, cpf, phone });
+	return sendVerificationLink(email, name.split(' ')[0], { kind: 'SIGNUP', name, cpf, phone }, options.longLink);
+}
+
+/** Checks the CPF typed for the account opt-in at checkout, before the order exists. Throws DADOS_INVALIDOS. */
+export const checkCheckoutCpf = (raw: unknown) => cleanCpfOrThrow(raw);
+
+export type CheckoutAccountResult = 'LINK_ENVIADO' | 'CONTA_EXISTENTE' | 'FALHOU';
+
+/**
+ * Account opt-in at checkout, after the order was created: e-mails the activation link (valid for days). When the CPF
+ * or e-mail already has an account, e-mails a login link instead (only if the e-mail is the account's). Never throws:
+ * the purchase goes on whatever happens here.
+ */
+export async function requestAccountAtCheckout(input: { nome: string; cpf: string; email: string; telefone: string }): Promise<CheckoutAccountResult> {
+	try {
+		return (await requestCustomerSignup(input, { longLink: true })) ? 'LINK_ENVIADO' : 'FALHOU';
+	} catch (error) {
+		if (error instanceof PdvError && error.code === 'STATUS_INVALIDO') {
+			await pedirLinkDeLogin(normalizarEmail(input.email), true).catch(() => false);
+			return 'CONTA_EXISTENTE';
+		}
+		console.error('[checkout] account opt-in failed', error instanceof Error ? error.message : error);
+		return 'FALHOU';
+	}
 }
 
 /**
@@ -148,8 +174,52 @@ export async function applyVerifiedLoginMeta(email: string, meta: LoginMeta | nu
 			await tx`
 				INSERT INTO pdv_evento (tipo, payload)
 				VALUES ('CLIENTE_CADASTRADO', ${json({ name: meta.name, cpf: meta.cpf, email, phone: meta.phone })})`;
+			await saveAccountContact(email, { nome: meta.name, telefone: meta.phone }, tx);
 		}
 	});
+}
+
+export type AccountContact = { nome: string; telefone: string };
+
+/** Phone for display only: `(84) •••••-0000`. */
+export const maskPhone = (telefone: string) => (telefone.length >= 10 ? `(${telefone.slice(0, 2)}) •••••-${telefone.slice(-4)}` : '');
+
+/**
+ * Contact of a signed-in account, for checkout without typing it (016): the one saved for the account (sign-up, last
+ * purchase), otherwise the latest subscription's. Null when the site has neither.
+ */
+export async function accountContact(email: string): Promise<AccountContact | null> {
+	const db = sql();
+	const [saved] = await db<AccountContact[]>`SELECT nome, telefone FROM conta_contato WHERE email = ${email}`;
+	if (saved) return saved;
+	const [member] = await db<AccountContact[]>`
+		SELECT nome, telefone FROM membro WHERE email <> '' AND lower(email) = ${email} ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
+	return member ?? null;
+}
+
+/**
+ * Signed in, a form posted without the contact (one-tap checkout): fills name and phone from the account and always uses
+ * the account e-mail. Changes `body` in place.
+ */
+export async function fillSignedInContact(body: unknown, email: string) {
+	if (!body || typeof body !== 'object') return;
+	const b = body as Record<string, unknown>;
+	b.email = email;
+	if (String(b.nome ?? '').trim() && String(b.telefone ?? '').trim()) return;
+	const saved = await accountContact(email);
+	if (!saved) return;
+	if (!String(b.nome ?? '').trim()) b.nome = saved.nome;
+	if (!String(b.telefone ?? '').trim()) b.telefone = saved.telefone;
+}
+
+/** Keeps the contact last used by a signed-in account (only digits in the phone). */
+export async function saveAccountContact(email: string, contact: AccountContact, db: postgres.Sql | postgres.TransactionSql = sql()) {
+	const telefone = contact.telefone.replace(/\D/g, '');
+	const nome = contact.nome.trim().replace(/\s+/g, ' ');
+	if (!nome || telefone.length < 10) return;
+	await db`
+		INSERT INTO conta_contato (email, nome, telefone) VALUES (${email}, ${nome}, ${telefone})
+		ON CONFLICT (email) DO UPDATE SET nome = excluded.nome, telefone = excluded.telefone, atualizado_em = now()`;
 }
 
 /** Return the synced PDV customer for a verified email session (null for limited sign-up sessions). */

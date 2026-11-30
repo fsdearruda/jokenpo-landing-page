@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { pedidosDaSessao } from '../assinaturas';
 import { sql } from '../db';
+import { faxinaDeAcesso } from '../sessao-membro';
 import { confirmarEventos, contatoDaLoja, enfileirarPedido, estadoDaSincronizacao, cloudPdv, listarEventos, manutencao, receberEstoque as receber } from './cloud';
 import { dentroDoLimite, LIMITE_PEDIDOS } from './limite';
-import type { EnvioEstoque, ItemFoto } from './sync';
+import { lerEnvioEstoque, type EnvioEstoque, type ItemFoto } from './sync';
 import { PdvError } from './types';
 
 const item = (id: string, disponivel: number, extra: Partial<ItemFoto> = {}): ItemFoto => ({
@@ -72,6 +74,22 @@ describe('envio de estoque', () => {
 		const atrasado = envio([item('p1', 2)], { completo: false, geradoEm: '2020-01-01T00:00:00.000Z' });
 		expect(await receberEstoque(atrasado)).toEqual({ aceito: true });
 		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(2);
+	});
+
+	it('syncs coupon definitions, preserves them for older PDVs, and clears them when disabled', async () => {
+		const coupon = { code: 'WELCOME', discountBp: 1500 };
+		const snapshot = { acrescimoCartaoBp: 0, coupons: [coupon] };
+		const readCoupons = async () => (await sql()`SELECT site_coupons FROM pdv_sync WHERE id = 1`)[0].site_coupons;
+
+		const incoming = lerEnvioEstoque(envio([], { loja: snapshot }));
+		expect(incoming?.loja?.coupons).toEqual([coupon]);
+		await receberEstoque(incoming!);
+		await receberEstoque(envio([]));
+		expect(await readCoupons()).toEqual([coupon]);
+
+		expect(lerEnvioEstoque(envio([], { loja: { ...snapshot, coupons: [coupon, { ...coupon, code: 'welcome' }] } }))).toBeNull();
+		await receberEstoque(envio([], { loja: { ...snapshot, coupons: [] } }));
+		expect(await readCoupons()).toEqual([]);
 	});
 
 	it('foto completa esconde o que saiu do catálogo e grava o desconto no Pix', async () => {
@@ -177,6 +195,55 @@ describe('faxina diária', () => {
 			envio([item('p1', 1, { conteudo: { nomeSite: null, descricao: null, slug: 'p1', destaque: false, fotos: [foto], ordemGrupo: null } })]),
 		);
 		expect([...(await manutencao()).fotosEmUso]).toEqual([foto]);
+	});
+});
+
+describe('account e-mail on orders', () => {
+	beforeEach(async () => {
+		await sql()`TRUNCATE pdv_customer CASCADE`;
+		await sql()`DELETE FROM membro WHERE email = 'ana@exemplo.com'`;
+	});
+
+	const accountOrders = (email: string) => pedidosDaSessao({ email, membroId: null });
+
+	it('links the order when the buyer asks for an account and keeps it after the contact is masked', async () => {
+		await receberEstoque(envio([item('p1', 3)]));
+		const pedido = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990001', emailContato: 'Ana@Exemplo.com' },
+			{ accountRequested: true },
+		);
+		expect((await sql()`SELECT conta_email FROM pdv_pedido WHERE id = ${pedido.id}`)[0].conta_email).toBe('ana@exemplo.com');
+
+		await sql()`UPDATE pdv_pedido SET status = 'ENTREGUE', atualizado_em = now() - interval '2 days' WHERE id = ${pedido.id}`;
+		await manutencao();
+		expect((await sql()`SELECT email_contato FROM pdv_pedido WHERE id = ${pedido.id}`)[0].email_contato).toBeNull();
+		expect((await accountOrders('ana@exemplo.com')).map((p) => p.id)).toEqual([pedido.id]);
+		// a session limited to one subscription does not see orders
+		expect(await pedidosDaSessao({ email: 'ana@exemplo.com', membroId: randomUUID() })).toEqual([]);
+	});
+
+	it('links the order to an existing store account without being asked, and not otherwise', async () => {
+		await receberEstoque(envio([item('p1', 5)]));
+		const guest = await pedir([{ produtoId: 'p1', quantidade: 1 }]);
+		expect((await sql()`SELECT conta_email FROM pdv_pedido WHERE id = ${guest.id}`)[0].conta_email).toBeNull();
+
+		await sql()`INSERT INTO pdv_customer (id, cpf_hash, first_name, email) VALUES ('c1', 'hash-c1', 'Ana', 'ana@exemplo.com')`;
+		const customer = await pedir([{ produtoId: 'p1', quantidade: 1 }]);
+		expect((await sql()`SELECT conta_email FROM pdv_pedido WHERE id = ${customer.id}`)[0].conta_email).toBe('ana@exemplo.com');
+	});
+
+	it('forgets the account e-mail when the account was never activated', async () => {
+		await receberEstoque(envio([item('p1', 3)]));
+		const pedido = await cloudPdv.criarPedido(
+			{ itens: [{ produtoId: 'p1', quantidade: 1 }], nomeContato: 'Ana Souza', telefoneContato: '84999990002', emailContato: 'ana@exemplo.com' },
+			{ accountRequested: true },
+		);
+		await faxinaDeAcesso();
+		expect((await sql()`SELECT conta_email FROM pdv_pedido WHERE id = ${pedido.id}`)[0].conta_email).toBe('ana@exemplo.com');
+
+		await sql()`UPDATE pdv_pedido SET criado_em = now() - interval '9 days' WHERE id = ${pedido.id}`;
+		await faxinaDeAcesso();
+		expect((await sql()`SELECT conta_email FROM pdv_pedido WHERE id = ${pedido.id}`)[0].conta_email).toBeNull();
 	});
 });
 

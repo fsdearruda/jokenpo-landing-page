@@ -130,6 +130,16 @@ const commonUrl = import.meta.env.PUBLIC_BLIP_COMMON_URL?.trim() ?? '';
 			box-shadow 0.2s ease;
 	}
 
+	/* Phones: above the bottom tabs (src/components/TabBar.astro) */
+	@media (max-width: 900px) {
+		body:has(.tab-bar) .blip-lancador {
+			right: 1rem;
+			bottom: calc(4.25rem + env(safe-area-inset-bottom) + 0.75rem);
+			width: 52px;
+			height: 52px;
+		}
+	}
+
 	.blip-lancador:hover {
 		transform: translate(-2px, -2px);
 		box-shadow: 7px 7px 0 var(--ink), 0 14px 28px rgba(0, 0, 0, 0.4);

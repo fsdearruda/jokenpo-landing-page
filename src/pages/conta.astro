@@ -1,0 +1,1006 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Icon from '../components/Icon.astro';
+import { CONTRATO_TROCA_IMEDIATA, membroDaSessao, pedidosDaSessao, planosDoSite, type Membro, type PedidoDoMembro } from '../lib/assinaturas';
+import { sql } from '../lib/db';
+import type { StatusPedido } from '../lib/pdv/types';
+import { customerFromSession, type CustomerSessionInfo } from '../lib/customer-account';
+import { podePagarPix } from '../lib/membros';
+import {
+	listCustomerReservations,
+	reservationOptions,
+	type BoardgameOption,
+	type CustomerReservation,
+	type TableOption,
+} from '../lib/reservations';
+import { sessaoDaRequisicao } from '../lib/sessao-http';
+import { couponTotal, type PlanoFoto } from '../lib/pdv/sync';
+
+// Personal page (after the e-mail login): never cached or indexed.
+export const prerender = false;
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+
+let sessao = null;
+let membro: Membro | null = null;
+let customer: CustomerSessionInfo | null = null;
+let plano: PlanoFoto | undefined;
+let planos: PlanoFoto[] = [];
+let upgradeOnline = false;
+let pedidos: PedidoDoMembro[] = [];
+let reservations: CustomerReservation[] = [];
+let reservationOpts: { tables: TableOption[]; boardgames: BoardgameOption[]; reservationsEnabled: boolean } = {
+	tables: [],
+	boardgames: [],
+	reservationsEnabled: false,
+};
+let falhou = false;
+try {
+	sessao = await sessaoDaRequisicao(Astro.cookies);
+	if (sessao) {
+		[membro, customer, reservationOpts, reservations, pedidos] = await Promise.all([
+			membroDaSessao(sessao),
+			customerFromSession(sessao),
+			reservationOptions(),
+			listCustomerReservations(sessao),
+			pedidosDaSessao(sessao),
+		]);
+		if (membro) {
+			planos = (await planosDoSite()).planos;
+			plano = planos.find((p) => p.nivel === membro!.nivel);
+			const [sync] = await sql()<{ versao_pdv: number | null }[]>`SELECT versao_pdv FROM pdv_sync WHERE id = 1`;
+			upgradeOnline = (sync?.versao_pdv ?? 0) >= CONTRATO_TROCA_IMEDIATA;
+		}
+	}
+} catch {
+	falhou = true;
+	Astro.response.status = 503;
+}
+if (!sessao && !falhou) return Astro.redirect('/membros/entrar', 303);
+
+const hasAccount = Boolean(membro || customer);
+const firstName = (membro?.nome ?? customer?.firstName ?? '').split(' ')[0];
+const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(c / 100);
+const data = (iso: string) => new Date(iso).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' });
+const dataHora = (iso: string) =>
+	new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Fortaleza', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const horaLocal = (iso: string) =>
+	new Date(iso).toLocaleTimeString('pt-BR', { timeZone: 'America/Fortaleza', hour: '2-digit', minute: '2-digit' });
+const todayFortaleza = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10);
+const maxDateFortaleza = new Date(Date.parse(`${todayFortaleza}T00:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10);
+const timeSlots = ['14:00', '14:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
+const gameStatusLabel: Record<BoardgameOption['status'], string> = {
+	DISPONIVEL: 'Disponível',
+	EM_USO: 'Em uso agora',
+	RESERVADO: 'Reservado',
+	MANUTENCAO: 'Em manutenção',
+};
+const reservationStatusLabel: Record<CustomerReservation['status'], string> = {
+	PENDENTE: 'Aguardando confirmação',
+	CONFIRMADA: 'Confirmada',
+	EM_USO: 'Em uso',
+	CONCLUIDA: 'Concluída',
+	CANCELADA: 'Cancelada',
+	RECUSADA: 'Recusada',
+};
+const emDia = !!membro?.pagoAte && new Date(membro.pagoAte) > new Date();
+const pixLiberado = membro?.forma === 'PIX' && membro.status !== 'CANCELADA' && podePagarPix(membro.pagoAte ? new Date(membro.pagoAte) : null);
+const situacao = !membro
+	? ''
+	: membro.status === 'CANCELADA'
+		? emDia
+			? `Cancelada, válida até ${data(membro.pagoAte!)}`
+			: 'Cancelada'
+		: membro.initialCardPending
+			? 'Pagamento do 1º mês em análise'
+			: membro.status === 'PENDENTE'
+				? 'Aguardando pagamento'
+				: emDia
+					? `Ativa até ${data(membro.pagoAte!)}`
+					: `Vencida em ${data(membro.pagoAte!)}`;
+const orderStatuses = {
+	AGUARDANDO_PAGAMENTO: { label: 'Aguardando pagamento', active: true, tone: 'pending' },
+	AGUARDANDO_CONFIRMACAO: { label: 'Aguardando confirmação', active: true, tone: 'pending' },
+	PAGAMENTO_PENDENTE: { label: 'Aguardando pagamento', active: true, tone: 'pending' },
+	PAGO: { label: 'Pago, aguardando retirada', active: true, tone: 'pickup' },
+	ENTREGUE: { label: 'Entregue', active: false, tone: 'neutral' },
+	CANCELADO: { label: 'Cancelado', active: false, tone: 'closed' },
+	RECUSADO: { label: 'Recusado', active: false, tone: 'closed' },
+	EXPIRADO: { label: 'Expirado', active: false, tone: 'closed' },
+} satisfies Record<StatusPedido, { label: string; active: boolean; tone: 'pending' | 'pickup' | 'neutral' | 'closed' }>;
+const orders = pedidos.map((order) => ({
+	...order,
+	state: orderStatuses[order.status as keyof typeof orderStatuses] ?? { label: 'Status indisponível', active: false, tone: 'neutral' },
+}));
+const orderAction = (order: (typeof orders)[number]) => {
+	if (order.state.tone === 'pickup') return 'Ver retirada';
+	if (order.status === 'AGUARDANDO_PAGAMENTO') return 'Ver pagamento';
+	return 'Ver pedido';
+};
+const orderGroups = [
+	{ title: 'Em andamento', active: true, orders: orders.filter(({ state }) => state.active) },
+	{ title: 'Encerrados', active: false, orders: orders.filter(({ state }) => !state.active) },
+];
+const saldo = membro?.saldo ?? null;
+// Coming back from the checkout (?pago=): say it worked, so the visitor is not left guessing
+const paidBanner = ({
+	cartao: 'Assinatura recebida! Seu plano começa assim que o Mercado Pago aprovar o pagamento (leva alguns segundos).',
+	'cartao-cupom': 'Primeiro mês pago com cupom! Seu plano já está ativo. Para renovar automaticamente nos próximos meses, ative a renovação no cartão abaixo.',
+	'cartao-analise': 'Recebemos o pagamento do 1º mês! Assim que o Mercado Pago aprovar a análise, seu plano fica ativo e você poderá ativar a renovação automática aqui.',
+	renovacao: 'Renovação automática ativada! Seu plano renovará no cartão pelo valor normal a partir do próximo ciclo.',
+	pix: 'Pix confirmado! Seu plano já está ativo.',
+	troca: 'Mudança recebida! Seu novo plano começa assim que o pagamento for aprovado.',
+} as Record<string, string>)[Astro.url.searchParams.get('pago') ?? ''];
+// Plan change: other plans, bigger ones paid now, smaller ones from the next renewal
+const pendingPlan = membro?.troca ? planos.find((p) => p.nivel === membro!.troca!.nivel) : undefined;
+const renewalPlan = membro?.renewalPending
+	? planos.find((p) => p.nivel === (membro.troca && !membro.troca.imediata ? membro.troca.nivel : membro.nivel)) ?? plano
+	: undefined;
+const firstPixAmount = pixLiberado && plano && !membro?.pagoAte && membro?.initialCouponBp
+	? couponTotal(plano.precoCentavos, membro.initialCouponBp)
+	: plano?.precoCentavos;
+const otherPlans = membro?.status === 'ATIVA' && plano && !membro.troca ? planos.filter((p) => p.nivel !== membro!.nivel) : [];
+const percent = (done: number, total: number) => (total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0);
+---
+
+<BaseLayout title="Minha conta | Jokenpo" description="Acompanhe sua assinatura, seus pedidos e reserve mesas e boardgames na Jokenpo." path="/conta" robots="noindex, nofollow">
+	<div class="conta" data-conta={hasAccount ? 'true' : undefined}>
+		{
+			!hasAccount ? (
+				<div class="form-panel vazio">
+					<h1>{falhou ? 'Não foi possível carregar sua conta' : 'Nenhuma conta encontrada'}</h1>
+					{!falhou && <p>Conheça os planos disponíveis ou faça seu cadastro na loja.</p>}
+					<a class="button button-yellow" href={falhou ? '/conta' : '/membros'}>{falhou ? 'Tentar novamente' : 'Ver planos'}</a>
+					{!falhou && (
+						<form method="post" action="/api/membros/sair">
+							<button type="submit" class="text-action">Sair</button>
+						</form>
+					)}
+				</div>
+			) : (
+				<>
+					<header class="account-header">
+						<div class="account-heading">
+							<div>
+								<h1>Minha conta</h1>
+								<p>{firstName ? `Olá, ${firstName}!` : 'Bem-vindo à Jokenpo!'}</p>
+							</div>
+							<form method="post" action="/api/membros/sair">
+								<button type="submit" class="account-sign-out"><Icon name="lucide:log-out" size={18} /> Sair</button>
+							</form>
+						</div>
+					</header>
+					<nav class="account-nav" aria-label="Seções da conta">
+						{!sessao?.membroId && <a href="#pedidos-titulo"><Icon name="lucide:shopping-bag" size={18} /> Pedidos</a>}
+						{!sessao?.membroId && <a href="#reservas-titulo"><Icon name="lucide:calendar" size={18} /> Reservas</a>}
+						<a href="#plano-titulo"><Icon name="lucide:ticket" size={18} /> Assinatura</a>
+						{membro && membro.status !== 'PENDENTE' && <a href="#saldo-titulo">Saldo do mês</a>}
+					</nav>
+
+					{paidBanner && membro && (
+						<p class="pago-aviso" role="status">
+							<Icon name="lucide:check" size={18} />
+							<span>{paidBanner}</span>
+						</p>
+					)}
+
+					<div class="account-content" data-full-account={!sessao?.membroId ? true : undefined}>
+						{!sessao?.membroId && (
+							<div class="account-activity">
+								<section class="orders-panel" aria-labelledby="pedidos-titulo">
+									<h2 id="pedidos-titulo" class="orders-title">
+										<Icon name="lucide:shopping-bag" size={24} />
+										Seus pedidos
+									</h2>
+									{pedidos.length === 0 ? (
+										<p class="orders-empty">Você ainda não tem pedidos.</p>
+									) : (
+										orderGroups.filter(({ orders }) => orders.length > 0).map(({ title, active, orders }) => (
+											<details class="order-group" open={active}>
+												<summary>{title} <span class="order-count">{orders.length}</span></summary>
+												<ul class="order-list" role="list">
+													{orders.map((p) => (
+														<li class="order-row" data-tone={p.state.tone}>
+															<div class="order-details">
+																<b>Pedido #{p.numero}</b>
+																<span class="order-meta">{data(p.criadoEm)} · <strong>{brl(p.totalCentavos)}</strong></span>
+																<span class="order-status">{p.state.label}</span>
+															</div>
+															<a class="order-link" href={`/loja/pedido?id=${p.id}`}>
+																<span>{orderAction(p)}<span class="sr-only"> #{p.numero}</span></span>
+																<Icon name="lucide:arrow-right" size={18} />
+															</a>
+														</li>
+													))}
+												</ul>
+											</details>
+										))
+									)}
+								</section>
+
+								<section class="form-panel account-panel reservation-panel" id="reservar" aria-labelledby="reservas-titulo">
+									<h2 id="reservas-titulo"><Icon name="lucide:calendar" size={22} /> Reservas</h2>
+									{reservationOpts.reservationsEnabled ? (
+										<details class="reserva-abrir" data-role="reserva-abrir">
+										<summary class="button button-yellow">Reservar mesa ou jogo</summary>
+										<form class="form-grid reserva-form" data-role="reserva-form" novalidate>
+											<p class="form-alert" data-role="reserva-erro" role="alert" tabindex="-1" hidden />
+											<p class="form-help" data-role="reserva-status" role="status" aria-live="polite"></p>
+											<div class="reserva-linha">
+												<div class="form-field">
+													<label for="r-mesa">Mesa (opcional)</label>
+													<select class="form-input" id="r-mesa" name="tableId">
+														<option value="">Qualquer mesa disponível</option>
+														{reservationOpts.tables.map((t) => (
+															<option value={t.id}>{t.name} ({t.capacity} lugares)</option>
+														))}
+													</select>
+												</div>
+												<div class="form-field">
+													<label for="r-jogo">Jogo de tabuleiro (opcional)</label>
+													<select class="form-input" id="r-jogo" name="boardgameId">
+														<option value="">Nenhum / escolher na loja</option>
+														{reservationOpts.boardgames.map((g) => (
+															<option value={g.id} disabled={g.status === 'MANUTENCAO'}>
+																{g.name} ({gameStatusLabel[g.status]})
+															</option>
+														))}
+													</select>
+												</div>
+											</div>
+											<div class="reserva-linha">
+												<div class="form-field">
+													<label for="r-data">Data</label>
+													<input class="form-input" id="r-data" name="date" type="date" min={todayFortaleza} max={maxDateFortaleza} value={todayFortaleza} required />
+												</div>
+												<div class="form-field">
+													<label for="r-hora">Horário de início</label>
+													<select class="form-input" id="r-hora" name="startTime" required>
+														{timeSlots.map((slot) => (
+															<option value={slot} selected={slot === '18:00'}>{slot}</option>
+														))}
+													</select>
+												</div>
+												<div class="form-field">
+													<label for="r-duracao">Duração</label>
+													<select class="form-input" id="r-duracao" name="durationHours" required>
+														<option value="1">1 hora</option>
+														<option value="2" selected>2 horas</option>
+														<option value="3">3 horas</option>
+														<option value="4">4 horas</option>
+													</select>
+												</div>
+												<div class="form-field">
+													<label for="r-pessoas">Pessoas</label>
+													<input class="form-input" id="r-pessoas" name="people" type="number" min="1" max="12" value="2" inputmode="numeric" required />
+												</div>
+											</div>
+											<div class="form-field">
+												<label for="r-obs">Observação (opcional)</label>
+												<input class="form-input" id="r-obs" name="notes" type="text" maxlength="200" placeholder="Ex.: precisamos de explicação das regras" />
+											</div>
+											<button type="submit" class="button button-yellow form-submit" data-role="reservar-enviar">
+												Solicitar reserva
+											</button>
+										</form>
+										</details>
+									) : (
+										<p class="form-help">As reservas pelo site ficam disponíveis assim que o sistema da loja sincronizar.</p>
+									)}
+									{reservations.length === 0 && <p>Você ainda não tem reservas.</p>}
+									{reservations.length > 0 && (
+										<ul class="pedidos" role="list" aria-label="Suas reservas">
+											{reservations.map((r) => (
+												<li>
+													<div>
+														<b>
+															{data(r.startsAt)} · {horaLocal(r.startsAt)}–{horaLocal(r.endsAt)} ({r.people} {r.people === 1 ? 'pessoa' : 'pessoas'})
+														</b>
+														<span>
+															{r.tableName ?? 'Qualquer mesa'}
+															{r.boardgameName ? ` · ${r.boardgameName}` : ''}
+														</span>
+														<span>
+															{reservationStatusLabel[r.status]}
+															{r.reason ? ` (${r.reason})` : ''}
+														</span>
+													</div>
+													{(r.status === 'PENDENTE' || r.status === 'CONFIRMADA') && (
+														<button type="button" class="text-action" data-role="cancelar-reserva" data-id={r.id}>
+															Cancelar reserva
+														</button>
+													)}
+												</li>
+											))}
+										</ul>
+									)}
+									<p class="form-help" data-role="reserva-lista-status" role="status" aria-live="polite"></p>
+
+
+								</section>
+							</div>
+						)}
+						<div class="account-membership">
+							{membro ? (
+								<>
+									<section class="form-panel account-panel plan-panel" aria-labelledby="plano-titulo">
+										<h2 id="plano-titulo"><Icon name="lucide:ticket" size={22} /> Seu plano</h2>
+										<dl class="linhas">
+											<div>
+												<dt>Plano</dt>
+												<dd>{plano ? `${plano.nome} · ${brl(plano.precoCentavos)} por mês` : `Nível ${membro.nivel}`}</dd>
+											</div>
+											<div>
+												<dt>Pagamento</dt>
+												<dd>
+													{membro.forma === 'CARTAO'
+														? membro.renewalPending
+															? 'Cartão (renovação automática pendente)'
+															: 'Cartão (renovação automática)'
+														: 'Pix mensal'}
+												</dd>
+											</div>
+											<div>
+												<dt>Situação</dt>
+												<dd data-role="situacao">{situacao}</dd>
+											</div>
+										</dl>
+
+										{membro.status !== 'CANCELADA' && (
+											<details class="cancelar" data-role="cancelar-assinatura">
+												<summary>Cancelar assinatura</summary>
+												<p>
+													{membro.forma === 'CARTAO'
+														? 'Ao confirmar, a renovação automática no cartão será interrompida.'
+														: 'Ao confirmar, a renovação por Pix será cancelada.'}
+													{emDia && ` Seu acesso continua até ${data(membro.pagoAte!)}.`}
+												</p>
+												<div class="cancel-actions">
+													<button type="button" class="button button-pink" data-role="cancelar">Confirmar cancelamento</button>
+													<button type="button" class="text-action" data-role="manter-assinatura">Manter assinatura</button>
+												</div>
+												<p class="form-help" data-role="cancelar-status" role="status" aria-live="polite"></p>
+											</details>
+										)}
+
+										{membro.mpLink && <a class="button button-yellow" href={membro.mpLink}>Concluir cartão</a>}
+
+										{membro.initialCardPending && (
+											<p class="troca-aviso" data-card-pending="true" role="status" aria-live="polite">
+												<span>O pagamento do seu 1º mês está em análise no Mercado Pago. Esta página atualiza assim que houver confirmação.</span>
+											</p>
+										)}
+
+										{membro.renewalPending && renewalPlan && (
+											<div class="pix-bloco">
+												<h3>Renovação automática no cartão</h3>
+												<p class="form-help">
+													{emDia
+														? `Seu 1º mês está pago até ${data(membro.pagoAte!)}. Ative o cartão para renovar pelo valor normal de ${brl(renewalPlan.precoCentavos)}/mês a partir dessa data, sem cobrança hoje.`
+														: `Seu 1º mês venceu. Ative o cartão para renovar pelo valor normal de ${brl(renewalPlan.precoCentavos)}/mês.`}
+												</p>
+												<a class="button button-yellow" href={`/membros/assinar?plano=${renewalPlan.nivel}&renovar=1`}>Ativar renovação automática</a>
+											</div>
+										)}
+
+										{pendingPlan && (
+											<p class="troca-aviso" data-role="troca-aviso">
+												<span>
+													{membro.troca!.imediata
+														? `Mudança para ${pendingPlan.nome} aguardando pagamento.`
+														: `Mudança para ${pendingPlan.nome} agendada para ${membro.pagoAte ? data(membro.pagoAte) : 'a próxima renovação'}.`}
+												</span>
+												{!(membro.troca!.imediata && membro.forma === 'CARTAO') && (
+													<button type="button" class="text-action" data-role="trocar" data-nivel={membro.nivel}>Cancelar mudança</button>
+												)}
+											</p>
+										)}
+
+										{membro.status === 'CANCELADA' && (
+											<a class="button button-yellow" href={`/membros/assinar?plano=${membro.nivel}`}>Assinar de novo</a>
+										)}
+
+										{pixLiberado && (
+											<div class="pix-bloco">
+												<h3 id="pix-titulo">{membro.status === 'PENDENTE' ? 'Pagar primeiro mês' : emDia ? 'Antecipar próximo mês' : 'Renovar próximo mês'}</h3>
+												{!membro.pagoAte && membro.initialCouponBp && plano && firstPixAmount !== undefined && (
+													<p class="form-help">1º mês com cupom: {brl(firstPixAmount)} · depois: {brl(plano.precoCentavos)}/mês.</p>
+												)}
+												<button type="button" class:list={['button form-submit', !emDia && 'button-yellow']} data-role="gerar">
+													Gerar Pix{firstPixAmount !== undefined ? ` (${brl(firstPixAmount)})` : ''}
+												</button>
+												<div class="pix-code" data-role="codigo" hidden>
+													<img class="pix-qr" data-role="qr" width="220" height="220" alt="QR code do Pix da mensalidade" />
+													<div class="form-field">
+														<label for="pix-copia">Código Pix copia e cola</label>
+														<textarea class="form-input" id="pix-copia" data-role="copia" rows="3" readonly spellcheck="false"></textarea>
+													</div>
+													<button type="button" class="button button-yellow form-submit" data-role="copiar">Copiar código</button>
+													<p class="form-help" data-role="copiado" role="status" aria-live="polite"></p>
+												</div>
+												<p class="form-help" data-role="status" role="status" aria-live="polite"></p>
+											</div>
+										)}
+										{membro.forma === 'PIX' && membro.status === 'ATIVA' && !pixLiberado && (
+											<p class="form-help">Seu próximo mês já está pago.</p>
+										)}
+
+										{otherPlans.length > 0 && (
+											<div class="troca" aria-labelledby="troca-titulo">
+												<h3 id="troca-titulo">Mudar de plano</h3>
+												<ul class="troca-planos" role="list">
+													{otherPlans.map((p) => {
+														const bigger = p.precoCentavos > plano!.precoCentavos;
+														return (
+															<li>
+																<span><b>{p.nome}</b> · {brl(p.precoCentavos)}/mês</span>
+																{bigger ? (
+																	upgradeOnline ? (
+																		<a class="button button-yellow" href={`/membros/assinar?plano=${p.nivel}&troca=1`}>Mudar agora</a>
+																	) : (
+																		<small>Não dá para mudar online agora. Faça a troca no balcão da loja.</small>
+																	)
+																) : (
+																	<button type="button" class="button" data-role="trocar" data-nivel={p.nivel}>Agendar mudança</button>
+																)}
+															</li>
+														);
+													})}
+												</ul>
+												<p class="form-help">
+													{otherPlans.some((p) => p.precoCentavos > plano!.precoCentavos) && upgradeOnline && <>Plano maior: começa na hora. Você paga o novo plano hoje. </>}
+													{otherPlans.some((p) => p.precoCentavos < plano!.precoCentavos) && <>Plano menor: o novo plano começa na próxima renovação, sem cobrança agora.</>}
+												</p>
+											</div>
+										)}
+										<p class="form-help" data-role="troca-status" role="status" aria-live="polite"></p>
+									</section>
+
+									{membro.status !== 'PENDENTE' && (
+										<section class="form-panel account-panel balance-panel" aria-labelledby="saldo-titulo">
+											<h2 id="saldo-titulo"><Icon name="lucide:wallet" size={22} /> Saldo do mês</h2>
+											{saldo ? (
+												<>
+													<ul class="saldos" role="list">
+														<li>
+															<span>{saldo.inscricoesRestantes} de {saldo.inscricoesTotal} inscrições</span>
+															<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.inscricoesRestantes, saldo.inscricoesTotal)}%`} /></span>
+														</li>
+														<li>
+															<span>{brl(saldo.consumacaoRestanteCentavos)} de {brl(saldo.consumacaoTotalCentavos)} em consumação</span>
+															<span class="barra" aria-hidden="true"><i style={`inline-size:${percent(saldo.consumacaoRestanteCentavos, saldo.consumacaoTotalCentavos)}%`} /></span>
+														</li>
+														{plano && plano.weeklyBoardgameHours && plano.weeklyBoardgameHours > 0 && (
+															<li>
+																<span>
+																	{plano.weeklyBoardgameHours}h/semana de boardgame
+																	{plano.boardgameGuests && plano.boardgameGuests > 0
+																		? ` + ${plano.boardgameGuests} ${plano.boardgameGuests === 1 ? 'pessoa adicional' : 'pessoas adicionais'}`
+																		: ''}
+																</span>
+															</li>
+														)}
+														{plano && plano.descontoBp > 0 && <li><span>{(plano.descontoBp / 100).toLocaleString('pt-BR')}% de desconto em compras</span></li>}
+													</ul>
+													<p class="form-help">Período de {data(saldo.cicloInicio)} a {data(saldo.cicloFim)}. Atualizado em {dataHora(saldo.atualizadoEm)}</p>
+												</>
+											) : (
+												<p>Seu saldo é consultado no balcão da loja.</p>
+											)}
+										</section>
+									)}
+								</>
+							) : (
+								<section class="form-panel account-panel plan-panel" aria-labelledby="plano-titulo">
+									<h2 id="plano-titulo"><Icon name="lucide:ticket" size={22} /> Assinatura</h2>
+									<p>Você ainda não tem um plano mensal.</p>
+									<a class="button button-yellow" href="/membros">Conhecer planos</a>
+								</section>
+							)}
+
+						</div>
+					</div>
+				</>
+			)
+		}
+	</div>
+</BaseLayout>
+
+<script>
+	import '../scripts/membros-conta';
+</script>
+
+<style>
+	.conta {
+		display: grid;
+		gap: 1rem;
+		max-width: 74rem;
+		margin-inline: auto;
+		padding: var(--page-top) clamp(1rem, 3vw, 2.625rem) clamp(4rem, 7vw, 6rem);
+	}
+
+	.account-header {
+		border-block-end: 1px solid var(--ink-3);
+		color: var(--white);
+	}
+
+	.account-heading {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.625rem 1rem;
+		padding-block: 0.25rem 1rem;
+	}
+
+	.account-heading p {
+		margin: 0.375rem 0 0;
+		color: var(--mist);
+		overflow-wrap: anywhere;
+	}
+
+	.account-sign-out,
+	.account-nav a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-block-size: 44px;
+		padding: 0.375rem 0.75rem;
+		border: 1px solid var(--ink-3);
+		border-radius: var(--radius-pill);
+		font: 600 0.875rem/1.2 var(--font-body);
+	}
+
+	.account-sign-out {
+		background: transparent;
+		color: var(--mist);
+		cursor: pointer;
+	}
+
+	.account-nav {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+	}
+
+	.account-nav a {
+		background: var(--ink-2);
+		color: var(--white);
+		text-decoration: none;
+	}
+
+	@media (hover: hover) {
+		.account-sign-out:hover,
+		.account-nav a:hover {
+			text-decoration: underline;
+		}
+	}
+
+	.account-content,
+	.account-activity,
+	.account-membership {
+		display: grid;
+		align-content: start;
+		gap: 1.25rem;
+		min-inline-size: 0;
+	}
+
+	@media (min-width: 64rem) {
+		.account-content[data-full-account] {
+			grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+			align-items: start;
+		}
+	}
+
+	.account-panel {
+		padding: clamp(1rem, 3vw, 1.5rem);
+		border: 1px solid var(--mist);
+		border-radius: var(--radius-card);
+		background: var(--surface-warm);
+	}
+
+	.account-panel h2 {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--ink);
+		font: 700 1.25rem/1.2 var(--font-body);
+	}
+
+	.account-panel > :is(.linhas, .saldos, .troca, .reserva-abrir) {
+		justify-self: stretch;
+		min-inline-size: 0;
+	}
+
+	.vazio {
+		max-inline-size: 38rem;
+	}
+
+	h1 {
+		margin: 0;
+		font-size: clamp(1.75rem, 1.25rem + 2vw, 2.5rem);
+		line-height: 1;
+	}
+
+	.conta :global(.form-panel) {
+		display: grid;
+		gap: 1rem;
+		justify-items: start;
+	}
+
+	.conta :global(.form-panel) > :global(*) {
+		margin: 0;
+	}
+
+	.vazio h1 {
+		font-size: clamp(1.5rem, 1.1rem + 1.5vw, 2rem);
+	}
+
+	h3 {
+		margin: 0;
+		font-size: 1.125rem;
+	}
+
+	.pago-aviso {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 0.875rem 1rem;
+		border-inline-start: 4px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--surface-warm);
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.pago-aviso :global(.icon) {
+		flex: none;
+		margin-block-start: 0.15rem;
+	}
+
+	.linhas,
+	.saldos,
+	.troca {
+		display: grid;
+		gap: 0.75rem;
+		padding-block-start: 1rem;
+		border-block-start: 1px solid oklch(0.88 0.01 285);
+	}
+
+	.troca h3 {
+		margin: 0;
+		font-size: 1rem;
+	}
+
+	.troca-planos {
+		display: grid;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.troca-planos li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.troca-planos small {
+		color: var(--ink-muted);
+		font-size: 0.8125rem;
+	}
+
+	.troca-aviso {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.75rem;
+		margin: 0;
+		padding: 0.75rem 1rem;
+		border-inline-start: 4px solid var(--yellow);
+		border-radius: 0.25rem;
+		background: var(--surface-warm);
+	}
+
+	.orders-panel {
+		border: 1px solid var(--mist);
+		border-radius: var(--radius-card);
+		background: var(--surface-warm);
+		color: var(--ink);
+	}
+
+	.orders-title {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 1rem clamp(1rem, 3vw, 1.5rem);
+		font: 700 1.25rem/1.2 var(--font-body);
+	}
+
+	.order-group,
+	.orders-empty {
+		margin: 0;
+		padding: 0 clamp(1rem, 3vw, 1.5rem) 1rem;
+	}
+
+	.order-group summary {
+		min-block-size: 44px;
+		padding-block: 0.625rem;
+		border-block-start: 1px solid var(--mist);
+		cursor: pointer;
+		font-weight: 700;
+	}
+
+	.order-count {
+		margin-inline-start: 0.375rem;
+		color: var(--ink-muted);
+		font-size: 0.875rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.order-list {
+		display: grid;
+		gap: 0.625rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.order-row {
+		--order-accent: var(--mist);
+
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.625rem 1rem;
+		padding: 0.75rem;
+		border: 1px solid var(--mist);
+		border-inline-start: 0.25rem solid var(--order-accent);
+		border-radius: 0.75rem;
+		background: var(--white);
+	}
+
+	.order-row[data-tone='pending'] {
+		--order-accent: var(--yellow);
+	}
+
+	.order-row[data-tone='pickup'] {
+		--order-accent: var(--cyan);
+	}
+
+	.order-row[data-tone='closed'] {
+		--order-accent: var(--pink);
+	}
+
+	.order-details {
+		display: grid;
+		gap: 0.25rem;
+		min-inline-size: 0;
+	}
+
+	.order-details b {
+		font-size: 1.125rem;
+	}
+
+	.order-meta {
+		color: var(--ink-muted);
+		font-size: 0.875rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.order-status {
+		justify-self: start;
+		padding: 0.125rem 0.5rem;
+		border: 1px solid currentColor;
+		border-radius: var(--radius-pill);
+		background: var(--order-accent);
+		color: var(--ink);
+		font-size: 0.8125rem;
+		font-weight: 700;
+	}
+
+	.order-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-block-size: 44px;
+		padding: 0.375rem 0.75rem;
+		border: 1px solid currentColor;
+		border-radius: var(--radius-pill);
+		color: var(--ink);
+		font-size: 0.875rem;
+		font-weight: 700;
+		text-decoration: none;
+	}
+
+	.order-row[data-tone='pickup'] .order-link {
+		background: var(--cyan);
+	}
+
+	@media (hover: hover) {
+		.order-link:hover {
+			text-decoration: underline;
+		}
+	}
+
+	@media (forced-colors: active) {
+		.order-link {
+			color: LinkText;
+		}
+	}
+
+	.pedidos {
+		display: grid;
+		gap: 0.75rem;
+		inline-size: 100%;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.linhas div {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 0.25rem 1rem;
+	}
+
+	.linhas dt {
+		color: var(--ink-muted);
+	}
+
+	.linhas dd {
+		margin: 0;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.saldos {
+		margin: 0;
+		padding-inline: 0;
+		list-style: none;
+	}
+
+	.saldos li {
+		display: grid;
+		gap: 0.375rem;
+		font-weight: 600;
+	}
+
+	.barra {
+		display: block;
+		block-size: 0.5rem;
+		border-radius: 999px;
+		background: oklch(0.92 0.01 285);
+		overflow: hidden;
+	}
+
+	.barra i {
+		display: block;
+		block-size: 100%;
+		background: var(--ink);
+	}
+
+	.pedidos li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		padding-block-end: 0.75rem;
+		border-block-end: 1px solid oklch(0.88 0.01 285);
+	}
+
+	.pedidos li:last-child {
+		padding-block-end: 0;
+		border-block-end: 0;
+	}
+
+	.pedidos li div {
+		display: grid;
+		gap: 0.125rem;
+		font-size: 0.9375rem;
+	}
+
+	.pedidos li span {
+		color: var(--ink-muted);
+	}
+
+	.pedidos a {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		min-block-size: 44px;
+		color: var(--ink);
+		font-weight: 700;
+		text-underline-offset: 3px;
+	}
+
+	.pix-bloco,
+	.pix-code {
+		display: grid;
+		gap: 0.75rem;
+		inline-size: 100%;
+		min-inline-size: 0;
+	}
+
+	.pix-bloco > a.button {
+		justify-self: start;
+	}
+
+	.pix-code[hidden] {
+		display: none;
+	}
+
+	.pix-qr {
+		justify-self: center;
+		inline-size: min(220px, 100%);
+		block-size: auto;
+		aspect-ratio: 1;
+		image-rendering: pixelated;
+	}
+
+	.cancelar {
+		justify-self: stretch;
+		border-block-start: 1px solid var(--mist);
+	}
+
+	.cancelar summary {
+		min-block-size: 44px;
+		padding-block: 0.625rem;
+		cursor: pointer;
+		font-weight: 600;
+	}
+
+	.cancelar p {
+		margin: 0 0 0.75rem;
+	}
+
+	.cancelar [data-role='cancelar-status'] {
+		margin: 0.5rem 0 0;
+	}
+
+	.cancel-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem 0.75rem;
+	}
+
+
+
+	.reserva-form {
+		inline-size: 100%;
+	}
+
+	/* Keep the reservation form collapsed until the customer asks to book. */
+	.reserva-abrir > summary {
+		inline-size: fit-content;
+		list-style: none;
+		cursor: pointer;
+	}
+
+	.reserva-abrir > summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.reserva-abrir[open] > summary {
+		margin-block-end: 1rem;
+	}
+
+	.reserva-linha {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+		gap: 0.75rem;
+	}
+
+	.button:disabled {
+		cursor: progress;
+		opacity: 0.75;
+	}
+</style>

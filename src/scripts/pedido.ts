@@ -13,6 +13,7 @@ type Order = {
 	motivo: string | null;
 	itens: { descricao: string; quantidade: number; totalCentavos: number }[];
 	totalCentavos: number;
+	couponBp?: number | null;
 	totalPixCentavos?: number | null;
 	pagarAte?: string | null;
 	pagamento: Payment | null;
@@ -97,7 +98,8 @@ if (root) {
 			...o.itens.map((i) => Object.assign(document.createElement('li'), { textContent: `${i.quantidade}× ${i.descricao} · ${formatPrice(i.totalCentavos)}` })),
 		);
 		const paid = o.pagamento?.status === 'APROVADO' || o.pagamento?.status === 'ESTORNAR' || o.pagamento?.status === 'ESTORNADO' ? o.pagamento.valorCentavos : null;
-		$('[data-role="total"]').textContent = paid !== null ? `Total pago: ${formatPrice(paid)}` : `Total: ${formatPrice(o.totalCentavos)}`;
+		const couponNote = o.couponBp ? ` (cupom -${(o.couponBp / 100).toLocaleString('pt-BR')}%)` : '';
+		$('[data-role="total"]').textContent = paid !== null ? `Total pago${couponNote}: ${formatPrice(paid)}` : `Total${couponNote}: ${formatPrice(o.totalCentavos)}`;
 		const pix = o.status === 'AGUARDANDO_PAGAMENTO' && o.pagamento?.status === 'PENDENTE' && o.pagamento.metodo === 'PIX' && o.pagamento.qrCode ? o.pagamento : null;
 		$('[data-role="pix"]').hidden = !pix;
 		if (pix) {

@@ -7,10 +7,10 @@ const { location, contact } = siteData;
 ---
 
 <footer class="site-footer">
-	<div class="footer-brand">
+	<div class="footer-details">
 		<a href="/" aria-label="Jokenpo início">
 			<Image
-				class="brand-logo brand-logo-header"
+				class="brand-logo"
 				src="/Vetor/jokenpo-logo-letras-pretas.svg"
 				alt="Jokenpo"
 				width={150}
@@ -18,8 +18,6 @@ const { location, contact } = siteData;
 				loading="lazy"
 			/>
 		</a>
-	</div>
-	<div class="footer-details">
 		<p class="footer-tagline"><strong>Jokenpo</strong> · Feito para quem gosta de jogar</p>
 		<p>{location.venue} · {location.street} · {location.neighborhood}</p>
 		<p class="footer-meta">
@@ -28,144 +26,83 @@ const { location, contact } = siteData;
 		</p>
 		<p class="footer-copy">© 2026 Jokenpo</p>
 	</div>
-	<ul class="footer-links" aria-label="Assinatura, contato e redes sociais">
-		<li><a href="/membros">Assinatura</a></li>
-		<li><a data-umami-event="comunidade" data-umami-event-local="rodape" href={contact.communityWhatsapp} target="_blank" rel="noopener noreferrer">WhatsApp</a></li>
-		<li><a data-umami-event="instagram" data-umami-event-local="rodape" href={contact.instagram} target="_blank" rel="noopener noreferrer">Instagram</a></li>
-		<li><a data-umami-event="email" data-umami-event-local="rodape" href={`mailto:${contact.email}`}>E-mail</a></li>
-		<BlipChatWidget />
-	</ul>
+	<nav aria-labelledby="footer-explore">
+		<h2 id="footer-explore">Na Jokenpo</h2>
+		<ul>
+			{siteData.shop.enabled && <li><a href="/loja">Loja</a></li>}
+			<li><a href="/membros">Assinatura</a></li>
+			<li><a href="/#como-funciona">Como funciona</a></li>
+			<li><a href="/#duvidas">Dúvidas</a></li>
+		</ul>
+	</nav>
+	<nav aria-labelledby="footer-contact">
+		<h2 id="footer-contact">Contato</h2>
+		<ul>
+			<li><a data-umami-event="comunidade" data-umami-event-local="rodape" href={contact.communityWhatsapp} target="_blank" rel="noopener noreferrer">WhatsApp</a></li>
+			<li><a data-umami-event="instagram" data-umami-event-local="rodape" href={contact.instagram} target="_blank" rel="noopener noreferrer">Instagram</a></li>
+			<li><a data-umami-event="email" data-umami-event-local="rodape" href={`mailto:${contact.email}`}>E-mail</a></li>
+			<BlipChatWidget />
+		</ul>
+	</nav>
 </footer>
 
 <style>
 	.site-footer {
 		display: grid;
-		grid-template-columns: 180px 1fr auto;
-		align-items: start;
-		gap: 2.5rem;
+		grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+		gap: clamp(1.5rem, 5vw, 4rem);
 		max-width: 1176px;
 		margin-inline: auto;
-		padding: 2.5rem clamp(1.5rem, 4vw, 2.625rem) 3.25rem;
+		padding: clamp(2rem, 5vw, 4rem) clamp(1.5rem, 4vw, 2.625rem);
 		border-top: 2px solid var(--ink-3);
 		color: var(--mist);
-		font-size: 0.8125rem;
-	}
-
-	.footer-brand {
-		display: flex;
-		align-items: center;
-	}
-
-	.footer-brand a {
-		display: inline-flex;
-		padding: 0.25rem;
-		border-radius: 8px;
-	}
-
-	.brand-logo {
-		display: block;
-		width: 132px;
-		height: auto;
-	}
-
-	.brand-logo-header {
-		filter: invert(1);
+		font-size: 0.875rem;
 	}
 
 	.footer-details {
 		display: grid;
+		align-content: start;
+		justify-items: start;
 		gap: 0.5rem;
 		line-height: 1.55;
 	}
 
-	.footer-details p {
-		margin: 0;
+	.brand-logo {
+		display: block;
+		width: 150px;
+		height: auto;
+		margin-bottom: 0.75rem;
+		filter: invert(1);
 	}
 
-	.footer-tagline strong {
-		color: var(--white);
-		font-size: 0.875rem;
-	}
+	.footer-details p, ul { margin: 0; }
+	.footer-meta, .footer-copy { font-size: 0.8125rem; }
+	.footer-meta a { text-decoration: underline; }
 
-	.footer-meta {
-		font-variant-numeric: tabular-nums;
-	}
-
-	.footer-details a {
-		color: var(--mist);
-		text-decoration: underline;
-		text-decoration-thickness: 1.5px;
-		text-underline-offset: 3px;
-		transition: color var(--duration-fast) var(--ease-out);
-	}
-
-	.footer-details a:hover {
+	h2 {
+		margin: 0 0 0.5rem;
 		color: var(--yellow);
+		font: 700 1rem/1.4 var(--font-body);
 	}
 
-	.footer-links {
-		display: flex;
-		flex-wrap: wrap;
-		justify-self: end;
-		gap: 0.5rem 1.25rem;
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
+	ul { padding: 0; list-style: none; }
 
-	.footer-links a {
+	li a {
 		display: inline-flex;
 		align-items: center;
 		min-block-size: 2.75rem;
-		padding: 0.25rem 0.5rem;
-		border-radius: 8px;
-		color: var(--yellow);
-		font-size: 0.875rem;
-		font-weight: 700;
-		transition: color var(--duration-fast) var(--ease-out);
+		color: var(--white);
+		font-weight: 600;
 	}
 
-	.footer-links a:hover {
+	a:hover {
 		color: var(--cyan);
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
-	@media (max-width: 800px) {
-		.site-footer {
-			grid-template-columns: 1fr;
-			gap: 1.25rem;
-			padding: 2rem 1.5rem 2.5rem;
-			text-align: center;
-		}
-
-		.footer-brand {
-			justify-self: center;
-		}
-
-		.footer-links {
-			display: grid;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			justify-self: stretch;
-			gap: 0.5rem 1rem;
-			inline-size: 100%;
-			max-inline-size: 24rem;
-			margin-inline: auto;
-		}
-
-		.footer-links > :global(li) {
-			display: flex;
-			justify-content: center;
-		}
-
-		.footer-links > :global(li:last-of-type:nth-of-type(odd)) {
-			grid-column: 1 / -1;
-		}
-
-		.footer-links a {
-			justify-content: center;
-		}
-
-		.footer-details {
-			justify-items: center;
-		}
+	@media (max-width: 700px) {
+		.site-footer { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.footer-details { grid-column: 1 / -1; }
 	}
 </style>

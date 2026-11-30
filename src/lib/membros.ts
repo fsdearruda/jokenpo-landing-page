@@ -22,11 +22,19 @@ export function cpfValido(cpf: string): boolean {
 export type DadosAssinatura = { nivel: number; forma: FormaAssinatura; nome: string; cpf: string; email: string; telefone: string };
 
 /** Confere o formulário de assinatura. Devolve os dados limpos ou a mensagem do primeiro problema (com o campo). */
-export function validarAssinatura(bruto: unknown, planos: PlanoFoto[]): { ok: true; dados: DadosAssinatura } | { ok: false; campo: string; mensagem: string } {
+/**
+ * Checks a sign-up. `formaOpcional`: the checkout's first step (contact details), before the payment method is picked
+ * in the payment step; the method then defaults to PIX in the answer and is not used.
+ */
+export function validarAssinatura(
+	bruto: unknown,
+	planos: PlanoFoto[],
+	opcoes: { formaOpcional?: boolean } = {},
+): { ok: true; dados: DadosAssinatura } | { ok: false; campo: string; mensagem: string } {
 	const b = (typeof bruto === 'object' && bruto ? bruto : {}) as Record<string, unknown>;
 	const nivel = Number(b.nivel);
 	if (!planos.some((p) => p.nivel === nivel)) return { ok: false, campo: 'nivel', mensagem: 'Escolha um plano para continuar.' };
-	const forma = b.forma === 'CARTAO' || b.forma === 'PIX' ? b.forma : null;
+	const forma = b.forma === 'CARTAO' || b.forma === 'PIX' ? b.forma : opcoes.formaOpcional ? 'PIX' : null;
 	if (!forma) return { ok: false, campo: 'forma', mensagem: 'Escolha como deseja pagar.' };
 	const nome = String(b.nome ?? '').trim().replace(/\s+/g, ' ');
 	if (nome.length < 2 || nome.length > 80) return { ok: false, campo: 'nome', mensagem: 'Informe seu nome completo.' };
@@ -70,9 +78,12 @@ export const novoPagoAte = (pagoAte: Date | null, pagoEm: Date) => somarUmMes(pa
 /** Dias antes do vencimento em que o Pix do mês seguinte já pode ser pago (e o lembrete sai). */
 export const DIAS_ANTES_DO_VENCIMENTO = 5;
 
-/** Pix mensal: pode pagar a próxima mensalidade? (nunca pagou, venceu, ou vence em até 5 dias). */
+/** Paying ahead: at most one month beyond the one running (the current month paid, the next one can be paid now). */
+export const DIAS_PAGAMENTO_ANTECIPADO = 32;
+
+/** Monthly Pix: can the member pay the next month now? Never paid, expired, or at most one month already paid ahead. */
 export function podePagarPix(pagoAte: Date | null, agora = new Date()) {
-	return !pagoAte || pagoAte.getTime() - agora.getTime() <= DIAS_ANTES_DO_VENCIMENTO * 86_400_000;
+	return !pagoAte || pagoAte.getTime() - agora.getTime() <= DIAS_PAGAMENTO_ANTECIPADO * 86_400_000;
 }
 
 /** Lembrete do Pix: vence em até 5 dias (ou venceu há menos de 10) e ainda não foi lembrado neste vencimento. */

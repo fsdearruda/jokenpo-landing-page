@@ -37,7 +37,6 @@ if (root) {
 	const cartEmpty = $('[data-role="cart-empty"]');
 	const cartFoot = $('[data-role="cart-foot"]');
 	const bar = $<HTMLButtonElement>('[data-role="cart-bar"]');
-	const headerBag = document.querySelector<HTMLButtonElement>('button[data-header-bag]');
 	const lineTpl = $<HTMLTemplateElement>('[data-role="line-template"]');
 	const backdrop = $('[data-role="cart-backdrop"]');
 	const announce = $('[data-role="announce"]');
@@ -276,11 +275,12 @@ if (root) {
 		if (!drawerOpen) return;
 		drawerOpen = false;
 		syncDrawer();
-		if (drawerTrigger && !drawerTrigger.hidden) drawerTrigger.focus();
-		else (headerBag ?? bar).focus();
+		// back to whatever opened it, if it is still on screen
+		if (drawerTrigger && drawerTrigger.getClientRects().length) drawerTrigger.focus();
+		else if (!bar.hidden) bar.focus();
+		else document.getElementById('main-content')?.focus();
 	};
 	bar.addEventListener('click', () => openDrawer(bar));
-	headerBag?.addEventListener('click', () => openDrawer(headerBag));
 	backdrop.addEventListener('click', closeDrawer);
 	$('[data-role="cart-close"]').addEventListener('click', closeDrawer);
 	document.addEventListener('keydown', (event) => {
