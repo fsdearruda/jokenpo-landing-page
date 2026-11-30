@@ -141,92 +141,106 @@ const jsonLd = [
 					eager={!hasSideBanner}
 					sizes="(min-width: 1024px) 900px, 100vw"
 				/>
-				<div class="filter-wrap">
-					<div class="filter-toolbar" role="toolbar" aria-label="Filtrar produtos por categoria">
-						<button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">Todos</button>
-						{
-							families.map((family) => (
-								<button
-									type="button"
-									class={`filter-btn tone-${family.tone}`}
-									data-filter={family.slug}
-									aria-pressed="false"
-								>
-									{family.category}
-								</button>
-							))
-						}
-					</div>
-				</div>
 				{
-					filtrosCarta.length > 0 && (
-						<fieldset class="carta-filtros">
-							<legend>Filtrar cartas avulsas</legend>
-							{filtrosCarta.map((f) => (
-								<label class="carta-filtro">
-									<span>{f.rotulo}</span>
-									<select data-carta-filtro={f.campo}>
-										<option value="">Todas</option>
-										{f.valores.map(([valor, nome]) => (
-											<option value={valor}>{nome}</option>
-										))}
-									</select>
-								</label>
-							))}
-						</fieldset>
+					families.length > 0 && (
+						<div class="catalog-tools" data-catalog-tools hidden>
+							<label class="catalog-search">
+								<span>Buscar produtos</span>
+								<input type="search" data-product-search placeholder="Ex.: Pokémon" maxlength="120" />
+							</label>
+							<div class="filter-toolbar" role="group" aria-label="Filtrar produtos por categoria">
+								<button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">Todos</button>
+								{
+									families.map((family) => (
+										<button
+											type="button"
+											class={`filter-btn tone-${family.tone}`}
+											data-filter={family.slug}
+											aria-pressed="false"
+										>
+											{family.category}
+										</button>
+									))
+								}
+							</div>
+							{
+								filtrosCarta.length > 0 && (
+									<details data-card-filters>
+										<summary>Filtros de cartas avulsas</summary>
+										<fieldset class="carta-filtros" aria-label="Filtrar cartas avulsas">
+											{filtrosCarta.map((f) => (
+												<label class="carta-filtro">
+													<span>{f.rotulo}</span>
+													<select data-carta-filtro={f.campo}>
+														<option value="">Todas</option>
+														{f.valores.map(([valor, nome]) => (
+															<option value={valor}>{nome}</option>
+														))}
+													</select>
+												</label>
+											))}
+										</fieldset>
+									</details>
+								)
+							}
+							<div class="catalog-results">
+								<p id="filter-status" role="status"></p>
+								<button type="button" class="filter-btn" data-clear-filters hidden>Limpar filtros</button>
+							</div>
+						</div>
 					)
 				}
-				<p id="filter-status" class="sr-only" aria-live="polite"></p>
+				<p class="catalog-empty" data-no-results hidden>Nenhum produto encontrado. Tente outro termo ou limpe os filtros.</p>
 
 				{
 					families.length > 0 && (
 						<>
-						<h2 class="sr-only">Produtos</h2>
-						<ul class="product-grid" role="list" aria-label="Produtos">
-							{families.flatMap((family) => {
-								const tone = family.tone;
-								return family.variants.map((variant, index) => {
-									const level = stockLevel(variant.stock);
-									return (
-										<li
-											data-category={family.slug}
-											data-jogo={variant.carta?.jogo}
-											data-colecao={variant.carta?.colecao}
-											data-condicao={variant.carta?.condicao}
-											data-idioma={variant.carta?.idioma}
-										>
-											<ProductCard
-												variant={variant}
-												category={family.category}
-												tone={tone}
-												index={index}
-												payment={payment}
-												level={level}
-												stockText={stockText[level]}
-											/>
-										</li>
+							<h2 class="sr-only">Produtos</h2>
+							<ul class="product-grid" role="list" aria-label="Produtos">
+								{families.flatMap((family) => {
+									const tone = family.tone;
+									return family.variants.map((variant, index) => {
+										const level = stockLevel(variant.stock);
+										return (
+											<li
+												data-category={family.slug}
+												data-jogo={variant.carta?.jogo}
+												data-colecao={variant.carta?.colecao}
+												data-condicao={variant.carta?.condicao}
+												data-idioma={variant.carta?.idioma}
+											>
+												<ProductCard
+													variant={variant}
+													category={family.category}
+													tone={tone}
+													index={index}
+													payment={payment}
+													level={level}
+													stockText={stockText[level]}
+												/>
+											</li>
 									);
 								});
 							})}
-						</ul>
+							</ul>
 						</>
 					)
 				}
 				{
 					families.length === 0 && (
 						<p class="catalog-empty">
-							{shop.emptyCatalog}{' '}
+							{erro ? 'Não foi possível carregar os produtos agora.' : shop.emptyCatalog}{' '}
 							<a data-umami-event="whatsapp" data-umami-event-local="loja-vazia" href={`https://wa.me/${whatsappNumber}`} target="_blank" rel="noopener noreferrer">Falar no WhatsApp<span class="sr-only"> (abre em nova aba)</span></a>
 						</p>
 					)
 				}
-				<p class="catalog-note">
+				{!erro && families.length > 0 && <p class="catalog-note">
 					{
 						lojaPausada
 							? 'O sistema da loja está sem conexão agora: o estoque pode ter mudado, e o pedido vai pelo WhatsApp.'
 							: 'Preço e estoque direto do sistema da loja.'
 					}
-				</p>
+				</p>}
 			</div>
 
 		</div>
@@ -324,26 +338,65 @@ const jsonLd = [
 		grid-area: catalog;
 	}
 
-	/* Encosta no cabeçalho (altura medida em Header.astro); -1px evita fresta de subpixel */
-	.filter-wrap {
-		position: sticky;
-		top: calc(var(--header-h, 4.5rem) - 1px);
-		z-index: 5;
-		margin: 0 -0.25rem 1.25rem;
-		padding: 0.625rem 0.25rem;
+	.catalog-tools {
+		margin-block-end: 1.25rem;
+		padding: clamp(0.875rem, 2vw, 1.25rem);
+		border: 2px solid var(--ink-3);
+		border-radius: var(--radius-card);
+		background: var(--ink-2);
+	}
+
+	.catalog-search {
+		display: grid;
+		gap: 0.375rem;
+		max-inline-size: 30rem;
+		font-weight: 700;
+	}
+
+	.catalog-search input {
+		min-inline-size: 0;
+		min-block-size: 2.75rem;
+		padding-inline: 0.75rem;
+		border: 2px solid var(--mist-dim);
+		border-radius: 10px;
 		background: var(--ink);
+		color: var(--white);
+		font: inherit;
+		font-weight: 400;
 	}
 
 	.filter-toolbar {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.5rem;
-		overflow-x: auto;
-		scrollbar-width: none;
-		overscroll-behavior-x: contain;
-		padding: 0.25rem 0.25rem 0.375rem;
+		margin-block: 0.875rem 0.375rem;
 	}
 
-	.filter-toolbar::-webkit-scrollbar {
+	.catalog-tools summary {
+		min-block-size: 2.75rem;
+		padding-block: 0.625rem;
+		cursor: pointer;
+	}
+
+	.catalog-results {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
+		margin-block-start: 0.75rem;
+		padding-block-start: 0.75rem;
+		border-block-start: 1px solid var(--ink-3);
+		color: var(--mist);
+		font-size: 0.875rem;
+	}
+
+	.catalog-results p {
+		margin: 0;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.catalog-results button[hidden] {
 		display: none;
 	}
 
@@ -354,12 +407,13 @@ const jsonLd = [
 		gap: 0.5rem;
 		min-block-size: 2.75rem;
 		padding: 0.5rem 1rem;
-		border: 2px solid var(--ink-3);
+		border: 2px solid var(--mist-dim);
 		border-radius: var(--radius-pill);
-		background: var(--ink-2);
+		background: var(--ink);
 		color: var(--mist);
 		font: 700 0.8125rem/1.2 var(--font-body);
-		white-space: nowrap;
+		max-inline-size: 100%;
+		overflow-wrap: anywhere;
 		cursor: pointer;
 		touch-action: manipulation;
 		transition:
@@ -384,7 +438,8 @@ const jsonLd = [
 		border-color: var(--ink);
 		background: var(--white);
 		color: var(--ink);
-		box-shadow: 3px 3px 0 var(--ink-3);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
 	}
 
 	.filter-btn.tone-cyan.is-active {
@@ -676,12 +731,6 @@ const jsonLd = [
 		border: 0;
 	}
 
-	.carta-filtros legend {
-		margin-bottom: 0.5rem;
-		font-size: 0.8125rem;
-		font-weight: 700;
-	}
-
 	.carta-filtro {
 		display: grid;
 		gap: 0.25rem;
@@ -696,7 +745,7 @@ const jsonLd = [
 		border-radius: 10px;
 		background: var(--ink-2);
 		color: var(--white);
-		font: 500 0.9375rem/1 var(--font-body);
+		font: 500 1rem/1 var(--font-body);
 	}
 
 	.carta-filtro select:focus-visible {

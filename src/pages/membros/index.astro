@@ -21,9 +21,8 @@ try {
 }
 
 const whatsappNumber = siteData.contact.whatsapp.replace(/\D/g, '');
-const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: c % 100 ? 2 : 0 }).format(c / 100);
+const brl = (c: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2 }).format(c / 100);
 const cores = ['yellow', 'cyan', 'pink'] as const;
-const featuredLevel = planos.length >= 3 ? planos[1].nivel : Math.max(0, ...planos.map((p) => p.nivel));
 const guestLabel = (count: number) => (count === 1 ? '1 pessoa adicional' : `${count} pessoas adicionais`);
 const whatsappTexto = encodeURIComponent('Oi, Jokenpo! Quero saber da assinatura.');
 const regras = [
@@ -72,10 +71,9 @@ const jsonLd = planos.length
 >
 	<div class="membros" data-membros>
 		<header class="membros-intro">
-			<p class="eyebrow">Assinatura mensal</p>
-			<h1>Tenha mais vantagens <span>na Jokenpo</span></h1>
-			<p class="membros-lead">Parte da mensalidade volta em consumação na loja — além de torneios semanais e boardgames toda semana.</p>
-			<p class="membros-entrar">Já é membro? <a href="/membros/entrar">Entrar</a></p>
+			<h1>Assinatura <span>Jokenpo</span></h1>
+			<p class="membros-lead">Compare as inscrições em torneios, a consumação na loja e as horas de boardgame de cada plano.</p>
+			<a class="button membros-entrar" href="/membros/entrar">Acessar minha assinatura</a>
 		</header>
 
 		{
@@ -90,22 +88,13 @@ const jsonLd = planos.length
 			) : (
 				<ol class="planos" role="list" aria-label="Planos">
 					{planos.map((p, i) => {
-						const isFeatured = p.nivel === featuredLevel && planos.length > 1;
-						const effectiveCents = Math.max(0, p.precoCentavos - p.consumacaoCentavos);
 						return (
-							<li class:list={['plano', cores[i % cores.length], { destaque: isFeatured }]}>
-								{isFeatured && <span class="plano-selo">Mais escolhido</span>}
+							<li class:list={['plano', cores[i % cores.length]]}>
 								<h2 class="plano-nome">{p.nome}</h2>
 								<p class="plano-preco">
 									<strong>{brl(p.precoCentavos)}</strong>
 									<span>/mês</span>
 								</p>
-								{p.consumacaoCentavos > 0 && p.precoCentavos > p.consumacaoCentavos && (
-									<div class="plano-retorno">
-										<p class="plano-retorno-credito">Volta {brl(p.consumacaoCentavos)} em consumação</p>
-										<p class="plano-retorno-liquido">Na prática, {brl(effectiveCents)} pelos jogos e torneios</p>
-									</div>
-								)}
 								<ul class="plano-itens" role="list">
 									<li>
 										<b>{p.inscricoes}</b> inscrições em torneios semanais/mês
@@ -256,13 +245,10 @@ const jsonLd = planos.length
 	}
 
 	.membros-entrar {
-		margin: 0.75rem 0 0;
-		font-weight: 600;
-	}
-
-	.membros-entrar a {
-		color: var(--cyan);
-		text-underline-offset: 3px;
+		margin-block-start: 1rem;
+		border-color: var(--cyan);
+		background: var(--ink);
+		color: var(--white);
 	}
 
 	.membros-lead {
@@ -272,32 +258,6 @@ const jsonLd = planos.length
 		font-size: clamp(1rem, 0.95rem + 0.25vw, 1.125rem);
 		font-weight: 600;
 		text-wrap: pretty;
-	}
-
-	.plano-retorno {
-		display: grid;
-		gap: 0.15rem;
-		padding: 0.65rem 0.85rem;
-		border: 2px solid var(--ink);
-		border-radius: 12px;
-		background: var(--white);
-		color: var(--ink);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.plano-retorno-credito {
-		margin: 0;
-		font-size: 0.875rem;
-		font-weight: 700;
-		line-height: 1.3;
-	}
-
-	.plano-retorno-liquido {
-		margin: 0;
-		color: var(--ink-muted);
-		font-size: 0.8125rem;
-		font-weight: 600;
-		line-height: 1.35;
 	}
 
 	.membros-vazio {
@@ -354,24 +314,6 @@ const jsonLd = planos.length
 		.plano:nth-child(3) {
 			transform: rotate(1deg);
 		}
-	}
-
-	.plano.destaque {
-		box-shadow: 7px 7px 0 var(--white);
-	}
-
-	.plano-selo {
-		position: absolute;
-		top: -0.875rem;
-		right: 1rem;
-		padding: 0.25rem 0.75rem;
-		border: 2px solid var(--ink);
-		border-radius: var(--radius-pill);
-		background: var(--white);
-		font-size: 0.75rem;
-		font-weight: 700;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
 	}
 
 	.plano-nome {
