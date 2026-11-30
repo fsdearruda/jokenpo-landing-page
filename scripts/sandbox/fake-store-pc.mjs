@@ -3,10 +3,11 @@
  * events through the signed /api/pdv-sync/* routes, like the real PDV. Paid orders arrive as PEDIDO_CRIADO plus
  * PAGAMENTO_APROVADO and are closed automatically.
  */
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 const PIX_DISCOUNT_BP = 500;
 const pixPrice = (cents) => Math.round(cents * (1 - PIX_DISCOUNT_BP / 10_000));
+const hashCpf = (cpf) => createHash('sha256').update(String(cpf).replace(/\D/g, '')).digest('hex');
 
 const products = [
 	{ produtoId: 'p-shield', sku: 'SH-01', nome: 'Shield Dragon Shield Matte Preto (100)', categoria: 'Shields', grupo: 'Acessórios', precoCentavos: 6990, disponivel: 8 },
@@ -20,8 +21,31 @@ const plans = [
 	{ nivel: 3, nome: 'JokenPro', precoCentavos: 18000, inscricoes: 12, consumacaoCentavos: 3000, descontoBp: 500, weeklyBoardgameHours: 8, boardgameGuests: 3 },
 ];
 
+const sandboxBoardgames = [
+	{ id: 'bg-catan', slug: 'catan', name: 'Catan', category: 'grandes', players: '3–4 jogadores', tag: 'Estratégia e negociação', publisher: 'Devir Brasil', imageUrl: 'catan.png', status: 'DISPONIVEL', visibleOnSite: true, sortOrder: 1 },
+	{ id: 'bg-coup', slug: 'coup', name: 'Coup', category: 'medios', players: '2–6 jogadores', tag: 'Blefe e dedução', publisher: 'Grok Games', imageUrl: 'coup.png', status: 'EM_USO', visibleOnSite: true, sortOrder: 2 },
+	{ id: 'bg-uno', slug: 'uno', name: "Uno: Show 'Em No Mercy", category: 'leves', players: '2–10 jogadores', tag: 'Partidas rápidas', publisher: 'Mattel', imageUrl: 'uno.jpg', status: 'RESERVADO', visibleOnSite: true, sortOrder: 3 },
+	{ id: 'bg-zombicide', slug: 'zombicide', name: 'Zombicide', category: 'grandes', players: '1–6 jogadores', tag: 'Sobrevivência cooperativa', publisher: 'Galápagos / CMON', imageUrl: 'zombicide.jpg', status: 'MANUTENCAO', visibleOnSite: true, sortOrder: 4 },
+];
+const sandboxTables = [
+	{ id: 'mesa-1', name: 'Mesa 1', capacity: 4, active: true },
+	{ id: 'mesa-2', name: 'Mesa 2', capacity: 6, active: true },
+	{ id: 'mesa-3', name: 'Mesa 3', capacity: 4, active: true },
+];
+
 export function fakeStorePc({ siteUrl, token, log = console.log }) {
-	const state = { seq: 0, cursor: 0, number: 100, orders: {}, subscriptions: {} };
+	const state = {
+		seq: 0,
+		cursor: 0,
+		number: 100,
+		orders: {},
+		subscriptions: {},
+		customers: [
+			{ customerId: 'cli-sem-email', cpfHash: hashCpf('11144477735'), firstName: 'Carlos', email: null, phoneLast4: '4321', hasPhone: true },
+			{ customerId: 'cli-com-email', cpfHash: hashCpf('52998224725'), firstName: 'Bia', email: 'bia@exemplo.com', phoneLast4: '0002', hasPhone: true },
+		],
+		reservations: {},
+	};
 
 	async function call(method, path, payload) {
 		const body = payload === undefined ? '' : JSON.stringify(payload);
@@ -30,7 +54,7 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 		const response = await fetch(siteUrl + path, {
 			method,
 			body: method === 'GET' ? undefined : body,
-			headers: { 'content-type': 'application/json', 'x-pdv-timestamp': ts, 'x-pdv-assinatura': signature, 'x-pdv-versao': '3' },
+			headers: { 'content-type': 'application/json', 'x-pdv-timestamp': ts, 'x-pdv-assinatura': signature, 'x-pdv-versao': '4' },
 		});
 		const text = await response.text();
 		if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 200)}`);
@@ -65,6 +89,10 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 					consumacaoRestanteCentavos: Math.max(0, plan.consumacaoCentavos - 350),
 				};
 			}),
+			boardgames: sandboxBoardgames,
+			tables: sandboxTables,
+			customers: state.customers,
+			reservations: Object.values(state.reservations),
 		});
 	}
 
@@ -98,15 +126,59 @@ export function fakeStorePc({ siteUrl, token, log = console.log }) {
 				state.subscriptions[event.assinaturaId] = { nivel: event.payload.nivel, inicio: start.toISOString(), fim: new Date(start.getTime() + 30 * 86_400_000).toISOString() };
 				results.push({ eventoId: event.id, status: 'APLICADO' });
 				log(`subscription ${event.assinaturaId} paid (plan ${event.payload.nivel})`);
+			} else if (event.tipo === 'CLIENTE_EMAIL_ADICIONADO') {
+				const found = state.customers.find((c) => c.customerId === event.payload.customerId);
+				if (found) found.email = event.payload.email;
+				results.push({ eventoId: event.id, status: 'APLICADO' });
+				log(`linked email ${event.payload.email} to ${event.payload.customerId}`);
+			} else if (event.tipo === 'CLIENTE_CADASTRADO') {
+				state.customers.push({
+					customerId: `cli-${Date.now()}`,
+					cpfHash: hashCpf(event.payload.cpf),
+					firstName: event.payload.name.split(' ')[0],
+					email: event.payload.email,
+					phoneLast4: event.payload.phone.slice(-4),
+					hasPhone: true,
+				});
+				results.push({ eventoId: event.id, status: 'APLICADO' });
+				log(`registered customer ${event.payload.name}`);
+			} else if (event.tipo === 'RESERVA_CRIADA') {
+				const p = event.payload;
+				const table = sandboxTables.find((t) => t.id === p.tableId) ?? null;
+				const game = sandboxBoardgames.find((g) => g.id === p.boardgameId) ?? null;
+				state.reservations[p.reservationId] = {
+					reservationId: p.reservationId,
+					customerEmail: p.customerEmail,
+					tableId: p.tableId,
+					tableName: table?.name ?? null,
+					boardgameId: p.boardgameId,
+					boardgameName: game?.name ?? null,
+					status: 'CONFIRMADA',
+					startsAt: p.startsAt,
+					endsAt: p.endsAt,
+					people: p.people,
+					reason: null,
+				};
+				results.push({ eventoId: event.id, status: 'APLICADO' });
+				log(`reservation ${p.reservationId} confirmed`);
+			} else if (event.tipo === 'RESERVA_CANCELADA') {
+				const r = state.reservations[event.payload.reservationId];
+				if (r) {
+					r.status = 'CANCELADA';
+					r.reason = event.payload.reason;
+				}
+				results.push({ eventoId: event.id, status: 'APLICADO' });
+				log(`reservation ${event.payload.reservationId} cancelled`);
 			} else {
 				results.push({ eventoId: event.id, status: 'APLICADO' });
 				log(`event ${event.tipo} applied`);
 			}
 			state.cursor = Math.max(state.cursor, event.id);
 		}
-		if (results.length) await call('POST', '/api/pdv-sync/eventos/ack', { resultados: results });
-		// the balance of a member who just paid goes out right away (the real PDV sends it with every stock sync)
-		if (Object.keys(state.subscriptions).length && results.length) await sendStock();
+		if (results.length) {
+			await call('POST', '/api/pdv-sync/eventos/ack', { resultados: results });
+			await sendStock();
+		}
 	}
 
 	return { sendStock, applyEvents };

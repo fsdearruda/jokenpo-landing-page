@@ -1,8 +1,16 @@
-/** /membros/conta in the browser: generate and follow the monthly Pix, copy the code and cancel. */
+/** /membros/conta in the browser: Pix renewal, subscription cancellation, and table/boardgame reservations. */
+import { initBotId } from 'botid/client/core';
+
 type Pix = { status: string; valorCentavos: number; qrCode: string | null; qrCodeBase64: string | null; expiraEm: string | null };
 
 const root = document.querySelector<HTMLElement>('[data-conta]');
 if (root) {
+	initBotId({
+		protect: [
+			{ path: '/api/membros/reservas', method: 'POST' },
+			{ path: '/api/membros/reservas/cancelar', method: 'POST' },
+		],
+	});
 	const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector);
 	const status = $('[data-role="status"]');
 	const generate = $<HTMLButtonElement>('[data-role="gerar"]');
@@ -15,10 +23,14 @@ if (root) {
 	const time = (iso: string | null) =>
 		iso ? new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Fortaleza' }).format(new Date(iso)) : '';
 	const brl = (cents: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);
-	const post = (path: string) =>
+	const post = (path: string, body?: unknown) =>
 		fetch(path, {
 			method: 'POST',
-			headers: { accept: 'application/json' },
+			headers: {
+				accept: 'application/json',
+				...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+			},
+			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
 	/** Session ended (cookie expired or another tab signed out): back to the login page. */
 	const checkSession = (response: Response) => {
@@ -139,5 +151,91 @@ if (root) {
 	if (generate) void poll();
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'visible' && watching) void poll();
+	});
+
+	const reservationForm = $<HTMLFormElement>('[data-role="reserva-form"]');
+	if (reservationForm) {
+		const resError = $('[data-role="reserva-erro"]')!;
+		const resStatus = $('[data-role="reserva-status"]')!;
+		const resSubmit = $<HTMLButtonElement>('[data-role="reservar-enviar"]')!;
+
+		reservationForm.addEventListener('submit', async (event) => {
+			event.preventDefault();
+			resError.hidden = true;
+			resStatus.textContent = '';
+
+			const fd = new FormData(reservationForm);
+			const date = String(fd.get('date') ?? '').trim();
+			const startTime = String(fd.get('startTime') ?? '').trim();
+			const durationHours = Number(fd.get('durationHours'));
+			const people = Number(fd.get('people'));
+			const tableId = String(fd.get('tableId') ?? '').trim() || null;
+			const boardgameId = String(fd.get('boardgameId') ?? '').trim() || null;
+			const notes = String(fd.get('notes') ?? '').trim() || null;
+
+			if (!date || !startTime) {
+				resError.textContent = 'Escolha a data e o horário da reserva.';
+				resError.hidden = false;
+				resError.focus();
+				return;
+			}
+			const [hh, mm] = startTime.split(':').map(Number);
+			if (hh * 60 + mm + durationHours * 60 > 22 * 60) {
+				resError.textContent = 'A reserva precisa terminar até as 22h, quando a loja fecha.';
+				resError.hidden = false;
+				resError.focus();
+				return;
+			}
+
+			resSubmit.disabled = true;
+			resSubmit.textContent = 'Enviando…';
+			try {
+				const response = checkSession(
+					await post('/api/membros/reservas', { date, startTime, durationHours, people, tableId, boardgameId, notes }),
+				);
+				const data = await readJson<{ ok?: boolean; erro?: { mensagem?: string } }>(response);
+				if (!response.ok) {
+					resError.textContent = data?.erro?.mensagem ?? 'Não foi possível solicitar a reserva agora.';
+					resError.hidden = false;
+					resError.focus();
+					return;
+				}
+				resStatus.textContent = 'Solicitação de reserva enviada! Atualizando sua lista…';
+				window.setTimeout(() => location.reload(), 900);
+			} catch {
+				resError.textContent = 'Sem conexão com a internet. Verifique sua rede.';
+				resError.hidden = false;
+				resError.focus();
+			} finally {
+				resSubmit.disabled = false;
+				resSubmit.textContent = 'Solicitar reserva';
+			}
+		});
+	}
+
+	root.querySelectorAll<HTMLButtonElement>('[data-role="cancelar-reserva"]').forEach((btn) => {
+		btn.addEventListener('click', async () => {
+			const id = btn.dataset.id;
+			if (!id) return;
+			const listStatus = $('[data-role="reserva-lista-status"]');
+			btn.disabled = true;
+			btn.textContent = 'Cancelando…';
+			try {
+				const response = checkSession(await post('/api/membros/reservas/cancelar', { id }));
+				const data = await readJson<{ erro?: { mensagem?: string } }>(response);
+				if (!response.ok) {
+					if (listStatus) listStatus.textContent = data?.erro?.mensagem ?? 'Não foi possível cancelar a reserva.';
+					btn.disabled = false;
+					btn.textContent = 'Cancelar reserva';
+					return;
+				}
+				if (listStatus) listStatus.textContent = 'Reserva cancelada.';
+				window.setTimeout(() => location.reload(), 800);
+			} catch {
+				if (listStatus) listStatus.textContent = 'Sem conexão com a internet. Verifique sua rede.';
+				btn.disabled = false;
+				btn.textContent = 'Cancelar reserva';
+			}
+		});
 	});
 }

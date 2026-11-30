@@ -4,6 +4,7 @@
  * A session opened by the sign-up form itself is limited to the subscription just created (the e-mail was typed there,
  * not proven).
  */
+import type postgres from 'postgres';
 import { sql } from './db';
 import { enviarEmail } from './email';
 import { novoSegredo, hashSegredo } from './membros';
@@ -16,6 +17,10 @@ export const DIAS_DA_SESSAO = 30;
 /** Links per e-mail: at most one a minute and five an hour (stops the form from flooding an inbox). */
 const LINKS_POR_HORA = 5;
 const ESPERA_ENTRE_LINKS_MS = 60_000;
+
+export type LoginMeta =
+	| { kind: 'LINK_EMAIL'; customerId: string }
+	| { kind: 'SIGNUP'; name: string; cpf: string; phone: string };
 
 export type Sessao = { email: string; membroId: string | null };
 export type CookieSessao = { valor: string; expira: Date };
@@ -36,31 +41,31 @@ export const textoDoLink = (nome: string, link: string, validade: string) =>
 	].join('\n\n');
 
 /** Creates an access link for an e-mail and returns its URL. Does not send anything. */
-export async function criarLinkDeLogin(email: string, validadeMs: number): Promise<string> {
+export async function criarLinkDeLogin(email: string, validadeMs: number, meta: LoginMeta | null = null): Promise<string> {
+	const db = sql();
 	const { segredo, hash } = novoSegredo();
-	await sql()`INSERT INTO membro_login (token_hash, email, expira_em) VALUES (${hash}, ${email}, ${new Date(Date.now() + validadeMs)})`;
+	const metaJson = meta ? (db.json(meta as unknown as postgres.JSONValue) as unknown as string) : null;
+	await db`
+		INSERT INTO membro_login (token_hash, email, expira_em, meta)
+		VALUES (${hash}, ${email}, ${new Date(Date.now() + validadeMs)}, ${metaJson})`;
 	return urlDoLink(segredo);
 }
 
-/**
- * Sends the access link when the e-mail belongs to a member. The caller answers the same way either way (no hint
- * about which e-mails have an account). Returns false when nothing was sent (no account, too soon, e-mail down).
- */
-export async function pedirLinkDeLogin(email: string): Promise<boolean> {
-	const db = sql();
-	const [membro] = await db<{ nome: string }[]>`
-		SELECT nome FROM membro WHERE email <> '' AND lower(email) = ${email} ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
-	if (!membro) return false;
-	const [uso] = await db<{ ultima: Date | null; ultimaHora: number }[]>`
+async function canSendLink(email: string): Promise<boolean> {
+	const [uso] = await sql()<{ ultima: Date | null; ultimaHora: number }[]>`
 		SELECT max(criado_em) AS ultima, count(*) FILTER (WHERE criado_em > now() - interval '1 hour')::int AS "ultimaHora"
 		FROM membro_login WHERE email = ${email}`;
-	if (uso.ultimaHora >= LINKS_POR_HORA || (uso.ultima && Date.now() - uso.ultima.getTime() < ESPERA_ENTRE_LINKS_MS)) return false;
-	const link = await criarLinkDeLogin(email, MINUTOS_DO_LINK * 60_000);
+	return uso.ultimaHora < LINKS_POR_HORA && (!uso.ultima || Date.now() - uso.ultima.getTime() >= ESPERA_ENTRE_LINKS_MS);
+}
+
+async function dispatchLoginEmail(email: string, firstName: string, meta: LoginMeta | null): Promise<boolean> {
+	if (!(await canSendLink(email))) return false;
+	const link = await criarLinkDeLogin(email, MINUTOS_DO_LINK * 60_000, meta);
 	try {
 		await enviarEmail({
 			para: email,
 			assunto: 'Seu link para entrar na Jokenpo',
-			texto: textoDoLink(membro.nome, link, `${MINUTOS_DO_LINK} minutos`),
+			texto: textoDoLink(firstName, link, `${MINUTOS_DO_LINK} minutos`),
 			de: 'Jokenpo',
 			responderPara: 'contato@jokenpo.cards',
 		});
@@ -71,14 +76,37 @@ export async function pedirLinkDeLogin(email: string): Promise<boolean> {
 	}
 }
 
-/** Uses a link: returns its e-mail, or null when it is unknown, expired or already used. Atomic (one winner). */
-export async function consumirLink(token: string | null | undefined): Promise<string | null> {
+/**
+ * Sends the access link when the e-mail belongs to a subscription member or a PDV customer.
+ * The caller answers the same way either way (no hint about which e-mails have an account).
+ */
+export async function pedirLinkDeLogin(email: string): Promise<boolean> {
+	const db = sql();
+	const [membro] = await db<{ nome: string }[]>`
+		SELECT nome FROM membro WHERE email <> '' AND lower(email) = ${email} ORDER BY (status = 'ATIVA') DESC, criado_em DESC LIMIT 1`;
+	let displayName = membro?.nome ?? null;
+	if (!displayName) {
+		const [customer] = await db<{ first_name: string }[]>`
+			SELECT first_name FROM pdv_customer WHERE email IS NOT NULL AND lower(email) = ${email} LIMIT 1`;
+		displayName = customer?.first_name ?? null;
+	}
+	if (!displayName) return false;
+	return dispatchLoginEmail(email, displayName, null);
+}
+
+/** Sends a verification magic link carrying a pending LINK_EMAIL or SIGNUP payload. */
+export async function sendVerificationLink(email: string, firstName: string, meta: LoginMeta): Promise<boolean> {
+	return dispatchLoginEmail(email, firstName, meta);
+}
+
+/** Uses a link: returns `{ email, meta }`, or null when unknown, expired or already used. Atomic (one winner). */
+export async function consumirLink(token: string | null | undefined): Promise<{ email: string; meta: LoginMeta | null } | null> {
 	if (!token || token.length > 64) return null;
-	const [linha] = await sql()<{ email: string }[]>`
+	const [linha] = await sql()<{ email: string; meta: LoginMeta | null }[]>`
 		UPDATE membro_login SET usado_em = now()
 		WHERE token_hash = ${hashSegredo(token)} AND usado_em IS NULL AND expira_em > now()
-		RETURNING email`;
-	return linha?.email ?? null;
+		RETURNING email, meta`;
+	return linha ? { email: linha.email, meta: linha.meta ?? null } : null;
 }
 
 /** Opens a session. `membroId` limits it to that subscription (used by the sign-up form). */
@@ -109,5 +137,7 @@ export async function faxinaDeAcesso() {
 	await db`DELETE FROM membro_login WHERE expira_em < now() - interval '1 day'`;
 	await db`
 		DELETE FROM membro_sessao s WHERE expira_em < now()
-			OR (membro_id IS NULL AND NOT EXISTS (SELECT 1 FROM membro m WHERE m.email <> '' AND lower(m.email) = s.email))`;
+			OR (membro_id IS NULL
+				AND NOT EXISTS (SELECT 1 FROM membro m WHERE m.email <> '' AND lower(m.email) = s.email)
+				AND NOT EXISTS (SELECT 1 FROM pdv_customer c WHERE c.email IS NOT NULL AND lower(c.email) = s.email))`;
 }

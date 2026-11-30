@@ -130,13 +130,27 @@ export const siteSchema = z.object({
 			z.object({
 				title: texto,
 				active: z.boolean(),
-				placement: z.array(z.enum(['loja', 'inicio'])).min(1),
+				placement: z.array(z.enum(['loja', 'inicio', 'topo'])).min(1),
 				startDate: dataCms.optional().or(z.literal('')),
 				endDate: dataCms.optional().or(z.literal('')),
 				link: z.string().optional(),
 				cta: z.string().optional(),
 				interval: z.number().int().min(3).max(20).optional(),
-				slides: z.array(z.object({ src: texto, alt: z.string() })).min(1),
+				slides: z
+					.array(
+						z.object({
+							src: z.string().optional(),
+							mobileSrc: z.string().optional(),
+							alt: z.string(),
+							link: z.string().optional(),
+							eyebrow: z.string().optional(),
+							title: z.string().optional(),
+							description: z.string().optional(),
+							cta: z.string().optional(),
+							tone: z.enum(['yellow', 'cyan', 'pink']).optional(),
+						}),
+					)
+					.min(1),
 			}),
 		)
 		.default([]),

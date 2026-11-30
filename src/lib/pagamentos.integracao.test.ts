@@ -111,7 +111,7 @@ const envio = (extra: Partial<EnvioEstoque> = {}): EnvioEstoque => ({
 
 beforeEach(async () => {
 	const db = sql();
-	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip, mp_pagamento, membro_login, membro_sessao, membro`;
+	await db`TRUNCATE pdv_produto, pdv_pedido, pdv_evento, pdv_limite_ip, mp_pagamento, membro_login, membro_sessao, membro, pdv_boardgame, pdv_table, pdv_customer, site_reservation RESTART IDENTITY`;
 	await db`UPDATE pdv_sync SET pdv_seq = 0, eventos_aplicados_ate = 0, ultimo_contato_em = NULL, ultimo_estoque_em = NULL, alerta_chave = '', planos = NULL`;
 	seq = 0;
 	orders.clear();
@@ -516,7 +516,7 @@ describe('login do membro por e-mail', () => {
 		await pedirLinkDeLogin('bia@exemplo.com');
 		const token = tokenDoEmail()!;
 		expect(await consumirLink('errado')).toBeNull();
-		expect(await consumirLink(token)).toBe('bia@exemplo.com');
+		expect(await consumirLink(token)).toEqual({ email: 'bia@exemplo.com', meta: null });
 		expect(await consumirLink(token)).toBeNull(); // single use
 		await sql()`UPDATE membro_login SET usado_em = NULL, expira_em = now() - interval '1 second'`;
 		expect(await consumirLink(token)).toBeNull(); // expired
