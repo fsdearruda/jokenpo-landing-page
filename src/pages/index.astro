@@ -14,11 +14,19 @@ import { activeBanners } from '../lib/banners';
 
 export const prerender = true;
 
+const hasTopBanners = activeBanners('topo').length > 0;
 const hasBanners = activeBanners('inicio').length > 0;
 ---
 
 <BaseLayout>
-	<Hero />
+	{
+		hasTopBanners && (
+			<div class="home-top-banner">
+				<PromoBanners placement="topo" layout="stack" eager sizes="(min-width: 1176px) 1092px, 100vw" />
+			</div>
+		)
+	}
+	<Hero compactTop={hasTopBanners} />
 	<Marquee />
 	{
 		hasBanners && (
@@ -37,6 +45,27 @@ const hasBanners = activeBanners('inicio').length > 0;
 </BaseLayout>
 
 <style>
+	.home-top-banner {
+		max-width: 1176px;
+		margin-inline: auto;
+		padding: calc(var(--header-h, 5.25rem) + 1rem) clamp(1rem, 3vw, 2.625rem) 0;
+	}
+
+	.home-top-banner :global(.promo-banner) {
+		--max-h: 23rem;
+		margin-inline: auto;
+	}
+
+	.home-top-banner :global(.promo-banner.has-editorial) {
+		inline-size: 100%;
+	}
+
+	@media (max-width: 720px) {
+		.home-top-banner :global(.promo-banner) {
+			--max-h: min(72svh, 28rem);
+		}
+	}
+
 	.home-banners {
 		max-width: 1176px;
 		margin-inline: auto;

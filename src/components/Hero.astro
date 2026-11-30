@@ -4,6 +4,11 @@ import { site as siteData } from '../lib/content';
 import ArrowIcon from './ArrowIcon.astro';
 import Icon from './Icon.astro';
 
+interface Props {
+	compactTop?: boolean;
+}
+
+const { compactTop = false } = Astro.props;
 const { hero, contact } = siteData;
 const communityBtnColor = hero.communityButtonColor || '#14532d';
 const heroDescriptionHtml = hero.description.replace(
@@ -12,7 +17,7 @@ const heroDescriptionHtml = hero.description.replace(
 );
 ---
 
-<section class="hero" aria-labelledby="hero-title">
+<section class:list={['hero', { 'has-top-banner': compactTop }]} aria-labelledby="hero-title">
 	<div class="hero-bg-word" aria-hidden="true">PLAY</div>
 	<div class="hero-grid">
 		<div class="hero-copy">
@@ -158,6 +163,15 @@ const heroDescriptionHtml = hero.description.replace(
 		background-color: var(--ink);
 		background-image: radial-gradient(oklch(1 0 0 / 0.08) 2px, transparent 2.5px);
 		background-size: 26px 26px;
+	}
+
+	.hero.has-top-banner {
+		min-height: auto;
+		padding-top: clamp(2.25rem, 4vw, 3.5rem);
+	}
+
+	.hero.has-top-banner .hero-bg-word {
+		top: 1.25rem;
 	}
 
 	.hero::after {
@@ -588,10 +602,18 @@ const heroDescriptionHtml = hero.description.replace(
 			gap: 1.75rem;
 		}
 
+		.hero.has-top-banner {
+			padding: clamp(2rem, 4vw, 3.5rem) 1.5rem 2.5rem;
+		}
+
 		.hero-bg-word {
 			top: 5.5rem;
 			right: -3.5rem;
 			font-size: 8.5rem;
+		}
+
+		.hero.has-top-banner .hero-bg-word {
+			top: 1.25rem;
 		}
 
 		/* Esconde as cartas e elementos decorativos no mobile para evitar scroll vertical excessivo */

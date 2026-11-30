@@ -1,12 +1,21 @@
 import type { ImageMetadata } from 'astro';
 import { site as siteData } from './content';
 
-export type BannerPlacement = 'loja' | 'inicio';
+export type BannerPlacement = 'loja' | 'inicio' | 'topo';
+export type BannerTone = 'yellow' | 'cyan' | 'pink';
 
 export interface BannerSlide {
-	/** Caminho no repositório (`/src/assets/banners/...`) gravado pelo CMS, ou URL pública. */
-	src: string;
+	/** Repository path (`/src/assets/banners/...`) or public URL; omit for built-in Arcade editorial card. */
+	src?: string;
+	/** Optional mobile artwork (`/src/assets/banners/...`) rendered below 720px via `<picture>`. */
+	mobileSrc?: string;
 	alt: string;
+	link?: string;
+	eyebrow?: string;
+	title?: string;
+	description?: string;
+	cta?: string;
+	tone?: BannerTone;
 }
 
 export interface Banner {
@@ -37,17 +46,43 @@ export const resolveBannerImage = (src: string): ImageMetadata | string => {
 
 export type BannerShape = 'wide' | 'square' | 'tall';
 
-/** Formato da moldura a partir da foto: largo (faixa), quadrado ou em pé (stories/feed). */
+/** Frame shape from image dimensions: wide strip, square, or tall (stories/feed). */
 export const bannerShape = (width: number, height: number): BannerShape => {
 	const ratio = width / height;
 	return ratio >= 1.4 ? 'wide' : ratio > 0.9 ? 'square' : 'tall';
 };
 
-/** Proporção e formato do banner, tirados da 1ª foto. */
-export const bannerFrame = (banner: Banner): { ratio: string; shape: BannerShape } => {
-	const first = resolveBannerImage(banner.slides[0].src);
-	if (typeof first === 'string') return { ratio: '4 / 5', shape: 'tall' };
-	return { ratio: `${first.width} / ${first.height}`, shape: bannerShape(first.width, first.height) };
+/** Resolve effective target link for a slide (slide link overrides banner-level link). */
+export const resolveSlideLink = (banner: Pick<Banner, 'link'>, slide: Pick<BannerSlide, 'link'>): string | undefined =>
+	slide.link?.trim() || banner.link?.trim() || undefined;
+
+/** Whether a slide has custom artwork rather than falling back to the built-in editorial card. */
+export const hasSlideArtwork = (slide: Pick<BannerSlide, 'src'>): boolean => Boolean(slide.src?.trim());
+
+/** Link para a /loja ou um produto dela (relativo ou com o domínio do site). */
+const apontaParaLoja = (link?: string) => Boolean(link && /^(https?:\/\/[^/]+)?\/loja(\/|[?#]|$)/.test(link.trim()));
+
+/** Keep only renderable slides and drop shop slides while the online store is disabled. */
+export const filterBannerSlides = (banner: Pick<Banner, 'link' | 'slides'>, shopEnabled: boolean): BannerSlide[] =>
+	banner.slides.filter((slide) => {
+		if (!slide.src?.trim() && !slide.title?.trim()) return false;
+		if (!shopEnabled && apontaParaLoja(resolveSlideLink(banner, slide))) return false;
+		return true;
+	});
+
+/** Frame aspect ratios (desktop and optional mobile) and shape derived from the 1st slide. */
+export const bannerFrame = (banner: Banner): { ratio: string; mobileRatio?: string; shape: BannerShape } => {
+	const first = banner.slides[0];
+	if (!first?.src?.trim()) return { ratio: '3 / 1', shape: 'wide' };
+	const desktop = resolveBannerImage(first.src.trim());
+	const base =
+		typeof desktop === 'string'
+			? { ratio: '4 / 5', shape: 'tall' as const }
+			: { ratio: `${desktop.width} / ${desktop.height}`, shape: bannerShape(desktop.width, desktop.height) };
+	if (!first.mobileSrc?.trim()) return base;
+	const mobile = resolveBannerImage(first.mobileSrc.trim());
+	const mobileRatio = typeof mobile === 'string' ? '1 / 1' : `${mobile.width} / ${mobile.height}`;
+	return { ...base, mobileRatio };
 };
 
 const ddmm = (date: string) => date.slice(0, 10).split('-').reverse().slice(0, 2).join('/');
@@ -67,23 +102,21 @@ const today = () => new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().slic
 /** Banner agendado para começar depois de hoje: vai oculto e o navegador mostra no dia. */
 export const isUpcoming = (banner: Banner) => Boolean(banner.startDate && banner.startDate.slice(0, 10) > today());
 
-/** Link para a /loja ou um produto dela (relativo ou com o domínio do site). */
-const apontaParaLoja = (link?: string) => Boolean(link && /^(https?:\/\/[^/]+)?\/loja(\/|[?#]|$)/.test(link.trim()));
-
 /**
- * Banners ligados para o local, ainda no período e com ao menos uma foto. As datas também
- * são checadas no navegador, para o banner aparecer e sumir sem um novo build.
- * Com a loja desligada no CMS, some também quem leva para ela.
+ * Active banners for a placement within their date window, filtering slides per shop status.
+ * Dates are also checked client-side so scheduled banners toggle without a rebuild.
  */
 export const activeBanners = (placement: BannerPlacement, shapes?: BannerShape[]): Banner[] => {
 	const now = today();
-	return siteData.banners.filter(
-		(banner) =>
-			banner.active &&
-			banner.placement?.includes(placement) &&
-			banner.slides?.length > 0 &&
-			(siteData.shop.enabled || !apontaParaLoja(banner.link)) &&
-			(!banner.endDate || banner.endDate.slice(0, 10) >= now) &&
-			(!shapes || shapes.includes(bannerFrame(banner).shape)),
-	);
+	const result: Banner[] = [];
+	for (const banner of siteData.banners) {
+		if (!banner.active || !banner.placement?.includes(placement)) continue;
+		if (banner.endDate && banner.endDate.slice(0, 10) < now) continue;
+		const slides = filterBannerSlides(banner, siteData.shop.enabled);
+		if (slides.length === 0) continue;
+		const filtered = { ...banner, slides };
+		if (shapes && !shapes.includes(bannerFrame(filtered).shape)) continue;
+		result.push(filtered);
+	}
+	return result;
 };
