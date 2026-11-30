@@ -5,7 +5,7 @@ import { sql } from '../db';
 import { faxinaDeAcesso } from '../sessao-membro';
 import { confirmarEventos, contatoDaLoja, enfileirarPedido, estadoDaSincronizacao, cloudPdv, listarEventos, manutencao, receberEstoque as receber } from './cloud';
 import { dentroDoLimite, LIMITE_PEDIDOS } from './limite';
-import type { EnvioEstoque, ItemFoto } from './sync';
+import { lerEnvioEstoque, type EnvioEstoque, type ItemFoto } from './sync';
 import { PdvError } from './types';
 
 const item = (id: string, disponivel: number, extra: Partial<ItemFoto> = {}): ItemFoto => ({
@@ -74,6 +74,22 @@ describe('envio de estoque', () => {
 		const atrasado = envio([item('p1', 2)], { completo: false, geradoEm: '2020-01-01T00:00:00.000Z' });
 		expect(await receberEstoque(atrasado)).toEqual({ aceito: true });
 		expect((await cloudPdv.listarEstoque())[0].disponivel).toBe(2);
+	});
+
+	it('syncs coupon definitions, preserves them for older PDVs, and clears them when disabled', async () => {
+		const coupon = { code: 'WELCOME', discountBp: 1500 };
+		const snapshot = { acrescimoCartaoBp: 0, coupons: [coupon] };
+		const readCoupons = async () => (await sql()`SELECT site_coupons FROM pdv_sync WHERE id = 1`)[0].site_coupons;
+
+		const incoming = lerEnvioEstoque(envio([], { loja: snapshot }));
+		expect(incoming?.loja?.coupons).toEqual([coupon]);
+		await receberEstoque(incoming!);
+		await receberEstoque(envio([]));
+		expect(await readCoupons()).toEqual([coupon]);
+
+		expect(lerEnvioEstoque(envio([], { loja: { ...snapshot, coupons: [coupon, { ...coupon, code: 'welcome' }] } }))).toBeNull();
+		await receberEstoque(envio([], { loja: { ...snapshot, coupons: [] } }));
+		expect(await readCoupons()).toEqual([]);
 	});
 
 	it('foto completa esconde o que saiu do catálogo e grava o desconto no Pix', async () => {

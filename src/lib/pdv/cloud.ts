@@ -407,6 +407,7 @@ export async function receberEstoque(envio: EnvioEstoque, versaoPdv: number | nu
 		if (envio.loja?.descontoPixBp !== undefined) await tx`UPDATE pdv_sync SET desconto_pix_bp = ${envio.loja.descontoPixBp} WHERE id = 1`;
 		// Planos de assinatura à venda (PDV antigo não manda: fica como estava)
 		if (envio.loja?.planos !== undefined) await tx`UPDATE pdv_sync SET planos = ${json(envio.loja.planos)} WHERE id = 1`;
+		if (envio.loja?.coupons !== undefined) await tx`UPDATE pdv_sync SET site_coupons = ${json(envio.loja.coupons)} WHERE id = 1`;
 		// Assinatura do site cancelada no balcão: para de cobrar e de lembrar aqui (o cartão o PDV já cancelou no Mercado Pago)
 		if (envio.assinaturasCanceladas?.length) {
 			await tx`

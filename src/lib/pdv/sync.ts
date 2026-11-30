@@ -362,6 +362,34 @@ export interface LojaFoto {
   descontoPixBp?: number;
   /** Planos de assinatura à venda (ativos). Ausente = PDV antigo (o site mantém o que tinha); lista vazia = nenhum. */
   planos?: PlanoFoto[];
+  /** Active website coupons. Omitted by older PDVs; an empty list disables all codes. */
+  coupons?: SiteCouponConfig[];
+}
+
+export interface SiteCouponConfig {
+  code: string;
+  discountBp: number;
+}
+
+export function normalizeCouponCode(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const code = input.trim().toUpperCase();
+  return /^[A-Z0-9][A-Z0-9_-]{2,31}$/.test(code) ? code : null;
+}
+
+function readSiteCoupons(value: unknown): SiteCouponConfig[] | null {
+  if (!Array.isArray(value)) return null;
+  const coupons: SiteCouponConfig[] = [];
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (!row || typeof row !== "object") return null;
+    const code = normalizeCouponCode(row.code);
+    const discountBp = inteiro(row.discountBp, 1, 9999);
+    if (!code || discountBp === null || seen.has(code)) return null;
+    seen.add(code);
+    coupons.push({ code, discountBp });
+  }
+  return coupons;
 }
 
 /** Membership plan as displayed and billed on the website. */
@@ -648,8 +676,9 @@ export function lerEnvioEstoque(v: unknown): EnvioEstoque | null {
     const desconto = l?.descontoPixBp === undefined ? undefined : inteiro(l.descontoPixBp, 0, 5_000);
     if (acrescimo === null || desconto === null) return null;
     const planos = l?.planos === undefined ? undefined : lerPlanos(l.planos);
-    if (planos === null) return null;
-    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}) };
+    const coupons = l?.coupons === undefined ? undefined : readSiteCoupons(l.coupons);
+    if (planos === null || coupons === null) return null;
+    loja = { acrescimoCartaoBp: acrescimo, ...(desconto !== undefined ? { descontoPixBp: desconto } : {}), ...(planos ? { planos } : {}), ...(coupons ? { coupons } : {}) };
   }
   let assinaturasCanceladas: string[] | undefined;
   if (e.assinaturasCanceladas !== undefined) {
