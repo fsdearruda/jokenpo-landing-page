@@ -167,8 +167,12 @@ function carregar(): SiteContent {
 
 const loaded = carregar();
 /**
- * Local sandbox (`pnpm sandbox`, dev server only): `SANDBOX_SHOP=1` opens the shop even while `shop.enabled` is
- * off in the CMS, so testing never means editing site.json. `import.meta.env.DEV` is false in every build.
+ * Opens the shop even while `shop.enabled` is off in the CMS, so testing never means editing site.json:
+ * - local sandbox (`pnpm sandbox`, dev server only): `SANDBOX_SHOP=1`. `import.meta.env.DEV` is false in every build;
+ * - Vercel preview deployments (test Mercado Pago credentials): `PREVIEW_SHOP=1`. Ignored in production.
  */
-if (import.meta.env.DEV && typeof process !== 'undefined' && process.env.SANDBOX_SHOP === '1') loaded.shop.enabled = true;
+const env = typeof process !== 'undefined' ? process.env : {};
+if ((import.meta.env.DEV && env.SANDBOX_SHOP === '1') || (env.VERCEL_ENV === 'preview' && env.PREVIEW_SHOP === '1')) {
+	loaded.shop.enabled = true;
+}
 export const site = loaded;
