@@ -386,6 +386,7 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 		text-align: center;
+		white-space: nowrap;
 	}
 
 	@media (hover: hover) {
@@ -457,4 +458,22 @@ const link = variant.slug ? `/loja/${variant.slug}` : null;
 		border-radius: 4px;
 	}
 
+	/* Bigger desktop cards: larger type, price and card back */
+	@media (min-width: 1024px) {
+		.product-placeholder {
+			block-size: 7.5rem;
+		}
+
+		.card-back {
+			inline-size: 3.25rem;
+		}
+
+		.card-title {
+			font-size: 1.0625rem;
+		}
+
+		.price-main {
+			font-size: 1.625rem;
+		}
+	}
 </style>

@@ -497,6 +497,21 @@ const jsonLd = [
 		display: none;
 	}
 
+	/* Wider screens get bigger cards: about four across next to nothing, three next to a side banner */
+	@media (min-width: 640px) {
+		.product-grid {
+			grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+			gap: 1.25rem;
+		}
+	}
+
+	@media (min-width: 1024px) {
+		.product-grid {
+			grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+			gap: 1.5rem;
+		}
+	}
+
 	:global(.line-qty) {
 		display: flex;
 		align-items: center;
@@ -699,6 +714,15 @@ const jsonLd = [
 
 		.cart-bar-total {
 				font-variant-numeric: tabular-nums;
+		}
+
+		/* From tablet width the bar is centred, with the same clearance on both sides as the chat button needs */
+		@media (min-width: 640px) {
+			.cart-bar:not([hidden]) {
+				left: 5.5rem;
+				right: 5.5rem;
+				margin-inline: auto;
+			}
 		}
 
 		.shop {
