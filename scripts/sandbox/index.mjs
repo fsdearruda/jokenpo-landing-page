@@ -17,6 +17,9 @@
  * Reads `.env.sandbox.local`: SANDBOX_DATABASE_URL (a local database, never Neon), SANDBOX_PDV_TOKEN (32+
  * characters) and SANDBOX_PDV_DIR (default ../jokenpo-pdv). The PDV gets the site URL and token from here, and its
  * Mercado Pago, NF-e search and backup task are switched off; its .env must point at a local database.
+ * With SANDBOX_MP_ACCESS_TOKEN and SANDBOX_MP_PUBLIC_KEY (the app's *test* credentials) the site uses Mercado Pago's
+ * test environment instead of the fake one; the token is checked to belong to a test user before anything starts.
+ * Webhooks cannot reach localhost, so payments arrive by the site's polling, as a fallback does in production.
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -37,6 +40,7 @@ const withPdv = process.argv.includes('--pdv');
 let token = 'sandbox-token-'.padEnd(48, 'x');
 let databaseUrl;
 let pdvDir;
+let mpTest;
 let pdv;
 let db;
 let dbServer;
@@ -59,6 +63,21 @@ if (withPdv) {
 	if (!['localhost', '127.0.0.1', '[::1]'].includes(URL.canParse(pdvDb) ? new URL(pdvDb).hostname : '')) {
 		console.error(`pnpm sandbox --pdv: ${pdvEnvFile} must exist with DATABASE_URL on a local database (set SANDBOX_PDV_DIR).`);
 		process.exit(1);
+	}
+	if (process.env.SANDBOX_MP_ACCESS_TOKEN) {
+		mpTest = { token: process.env.SANDBOX_MP_ACCESS_TOKEN, publicKey: process.env.SANDBOX_MP_PUBLIC_KEY ?? '' };
+		const me = await fetch('https://api.mercadopago.com/users/me', { headers: { Authorization: `Bearer ${mpTest.token}` } })
+			.then((r) => (r.ok ? r.json() : {}))
+			.catch(() => ({}));
+		if (!me.tags?.includes('test_user')) {
+			console.error('pnpm sandbox --pdv: SANDBOX_MP_ACCESS_TOKEN is not a Mercado Pago test user token. Use the test credentials only.');
+			process.exit(1);
+		}
+		if (!mpTest.publicKey) {
+			console.error('pnpm sandbox --pdv: set SANDBOX_MP_PUBLIC_KEY (test Public Key) next to SANDBOX_MP_ACCESS_TOKEN.');
+			process.exit(1);
+		}
+		mpTest.seller = me.nickname;
 	}
 	if (token.length < 32) {
 		console.error('pnpm sandbox --pdv: set SANDBOX_PDV_TOKEN in .env.sandbox.local (32+ characters, same as the PDV SITE_SYNC_TOKEN).');
@@ -99,7 +118,8 @@ const run = (args, options = {}) =>
 	});
 await run(['scripts/db-migrate.mjs']);
 
-const mp = await startFakeMercadoPago({ port: mpPort, siteUrl, log: say('mercado pago') });
+if (mpTest) Object.assign(env, { MP_ACCESS_TOKEN: mpTest.token, MP_PUBLIC_KEY: mpTest.publicKey, MP_API_URL: '' });
+const mp = mpTest ? null : await startFakeMercadoPago({ port: mpPort, siteUrl, log: say('mercado pago') });
 
 const astro = spawn('pnpm', ['exec', 'astro', 'dev', '--port', String(sitePort)], { env, stdio: ['ignore', 'pipe', 'inherit'] });
 astro.stdout.on('data', (chunk) => process.stdout.write(chunk));
@@ -118,7 +138,7 @@ const stop = async () => {
 			/* already gone */
 		}
 	}
-	mp.close();
+	mp?.close();
 	await dbServer?.stop().catch(() => {});
 	await db?.close().catch(() => {});
 	process.exit(0);
@@ -165,7 +185,7 @@ if (withPdv) {
   PDV:             http://localhost:${pdvPort}   (${pdvDir})
   Shop:            ${siteUrl}/loja   (filled by the PDV's first sync, a few seconds after it starts)
   Membership:      ${siteUrl}/membros
-  Pay a Pix:       http://127.0.0.1:${mpPort}/_pay   (the fake Mercado Pago)
+  Mercado Pago:    ${mpTest ? `test environment (seller ${mpTest.seller}): pay with a test buyer and the test cards` : `fake, pay a Pix at http://127.0.0.1:${mpPort}/_pay`}
   Emails are printed in the site log: pnpm exec astro dev logs | grep -A8 "sandbox mail"
   Ctrl+C stops everything; both databases keep their data.
 `);
